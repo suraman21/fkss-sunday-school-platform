@@ -285,8 +285,15 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
     } else if (_classes.isEmpty) {
       // The server refused (no current academic year, no tables, offline).
       // Its message names the fix; ours must not replace it with a shrug.
+      //
+      // `_loading` must come down here too. Nothing else will: `_loadSheet`
+      // is only ever reached once a class is open, so leaving it true left
+      // the roster skeleton shimmering over the reason forever, which reads
+      // as "still working" when the screen is waiting for an administrator.
       setState(() {
         _loadingClasses = false;
+        _loading = false;
+        _rosterReady = true;
         _error = res.message ?? 'Could not load classes.';
       });
       return;
@@ -1343,7 +1350,10 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
             ),
 
           Expanded(
-            child: (_loading || (!_rosterReady && _selectedClassId != null))
+            // A skeleton says "this sheet is loading". With no class open
+            // there is no sheet, so it must never stand in for an explanation.
+            child: (_selectedClassId != null &&
+                    (_loading || !_rosterReady))
                 ? const StudentListSkeleton()
                 : RefreshIndicator(
                     onRefresh: _loadSheet,
