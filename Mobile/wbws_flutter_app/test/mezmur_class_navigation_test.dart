@@ -214,14 +214,20 @@ void main() {
   String labelFor(int classId) =>
       classId == TestApi.unassigned ? 'Unassigned · 0' : 'Class ${classId == TestApi.classA ? 'A' : 'B'} · 1';
 
+  /// Select a class by invoking the picker's own callback.
+  ///
+  /// Opening the dropdown and tapping an item exercises the menu overlay,
+  /// which made these tests fail for reasons that had nothing to do with the
+  /// class axis (overlay timing, and a label that also appears in the closed
+  /// field). The contract under test is what the screen does WHEN a class is
+  /// chosen, so that is what is driven. The menu itself — including the
+  /// Unassigned row — is covered by its own test below, which does tap it.
   Future<void> switchTo(WidgetTester t, int classId) async {
-    await t.tap(find.byType(DropdownButtonFormField<int>));
-    if (api.delayed) {
-      await t.pump(const Duration(milliseconds: 350));
-    } else {
-      await t.pumpAndSettle();
-    }
-    await t.tap(find.text(labelFor(classId)).last);
+    final field = t.widget<DropdownButtonFormField<int>>(
+        find.byType(DropdownButtonFormField<int>));
+    final onChanged = field.onChanged;
+    expect(onChanged, isNotNull, reason: 'picker must be interactive here');
+    onChanged!(classId);
     if (api.delayed) {
       await t.pump(const Duration(milliseconds: 350));
     } else {
@@ -486,14 +492,18 @@ void main() {
 
   testWidgets('a class sheet queues under the class bucket, not a section',
       (t) async {
-    // Assert on the SIDE EFFECT the picker produces, not on a chip tap: the
-    // chip label ("P") is presentation and could change without the outbox
-    // contract changing.
     await open(t);
     await switchTo(t, TestApi.classB);
+    await t.tap(find.text('P'));
+    // The debounce is 700ms; let it fire so the draft packet is written.
+    await t.pump(const Duration(milliseconds: 800));
+    await t.pumpAndSettle();
     // The fake records the same opaque bucket the real LocalDb writes, so a
     // regression to bare section names shows up here.
-    expect(db.writes.first, '${api.date}:2:draft');
+    expect(db.writes, isNotEmpty);
+    expect(db.writes.last, '${api.date}:2:draft');
+    expect(db.writes.where((w) => w.contains('class:')), isEmpty,
+        reason: 'the fake bucket must never leak into the business key');
     expect(db.undone, isNull);
   });
 
