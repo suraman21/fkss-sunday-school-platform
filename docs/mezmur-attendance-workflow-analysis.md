@@ -1657,3 +1657,100 @@ not made it, because this task was analysis only and no change has been requeste
 *Nothing in this document was written to flatter the system. §12.3 is a real defect in
 code I was asked to describe, and §16.1 lists eight more. Where the code and the comments
 disagree, I have said so.*
+
+---
+
+## 18. Migration to class-based attendance (sql/109) — rollout and rollback
+
+This section describes the change that moved the axis from **section** to **class**,
+added the **virtual Unassigned bucket**, and closed the **one-class-per-year** hole.
+It is written for whoever deploys it, because the two halves ship at different speeds
+and the difference is the whole risk.
+
+### 18.1 What shipped, and what deliberately did not
+
+| Layer | State | Notes |
+|---|---|---|
+| `sql/109_mezmur_class_attendance.sql` | **shipped** | duplicate repair + generated-column unique keys + `mezmur_submissions` class columns |
+| `MezmurClassService` | **shipped** | owns every "who is on this sheet" answer |
+| Packet + sheet services | **shipped** | `fetchClassSheet`, `saveClassSheet`, `upsertClassPacket`, class read helpers |
+| `admin/api_mezmur.php` | **shipped** | `classes` / `class_sheet` / `class_save_sheet` |
+| `api/v1/routes/mezmur.php` | **shipped** | `classes`, `class-sheet` GET/POST |
+| Department console (`frontend/`) | **shipped** | class picker + separate legacy history view |
+| **Mobile taker screen (`mezmur_attendance.dart`)** | **NOT shipped** | still section-keyed |
+
+The mobile screen is the taker's surface, and it is the one piece that could not be
+written honestly with the tooling available: there is no Dart toolchain in this
+environment, so a rewritten screen cannot be compiled, let alone run, and an
+uncompiled attendance screen is worse than an old one.
+
+### 18.2 Why the old screen keeps working, and what it writes
+
+The taker app still posts to `POST /mezmur/sheet`. That path is untouched, and it is
+**safe to leave untouched** because `saveSectionSheet()` takes its roster from
+`sectionRoster()`, which re-derives the section from the member's *current* section
+values (`members.current_class_id` → `spiritual_education` → `age_group`), not from the
+new class tables. Requirements the old path already met:
+
+- It rejects any member who is not on the roster it just computed, so a stale sheet
+  fails loudly instead of writing marks onto the wrong people.
+- It refuses to record a future date.
+- Its packet is marked legacy (`class_id IS NULL AND is_unassigned = 0`), so
+  `class_key_lock` is generated NULL and it can never be read as, or block, a class
+  packet.
+- It writes the same `mezmur_attendance` rows the class path writes. **Marks are
+  marks**: a mark the old section flow records is the mark a class sheet will read for
+  that member on that date.
+
+What the department LOSES until the mobile screen ships: the section flow still cannot
+mark a member whose section values are empty — precisely the members the Unassigned
+bucket exists for. Those members remain invisible to the taker app, exactly as before
+this change. The console can *see* them; the app cannot yet mark them.
+
+### 18.3 Deployment order (this order, not another one)
+
+1. **Back up `class_enrollments` and `mezmur_attendance`.** Part 1 of sql/109 repairs
+   duplicate enrolments by closing superseded rows. That is a data change.
+2. **Apply `sql/109` BEFORE deploying the code.** The class reads filter on
+   `class_key_lock = 1`; that column does not exist until the migration runs. The
+   migration header says this too.
+3. Run the five verification queries at the foot of sql/109. In particular confirm
+   `uq_one_active_class_per_year` exists. If the duplicate repair could not finish,
+   the ALTER is skipped by design and the guard variable reports it — the code still
+   works, but the structural guarantee is absent and duplicates can reappear.
+4. Deploy the code. A deployment that reaches step 4 with no current academic year
+   (or more than one) will **refuse** the class endpoints with a remedy sentence
+   rather than showing an empty school. That is intended.
+5. Only then consider the mobile screen.
+
+### 18.4 Rollback
+
+- **Code**: revert the commit. The section endpoints, services and screens are all
+  still present and unchanged; nothing in the class work removed them.
+- **Schema**: safe to leave in place. sql/109 only *adds* columns and keys, and every
+  added column is nullable or generated. The one thing not to do is drop
+  `uq_one_active_class_per_year` to "get out of trouble" — that re-opens the
+  one-member-two-classes bug this change exists to close.
+- **Data**: the duplicate repair closed superseded enrolments as `transferred`. Undoing
+  it means re-activating those rows, which will now fail while the unique key exists —
+  by design. Restore from the step-1 backup if a repair kept the wrong row.
+
+### 18.5 The three things future code must not do
+
+1. **Do not answer "who is on which sheet" anywhere but `MezmurClassService`.** Two
+   answers that disagree is how a member ends up marked on one sheet and absent from
+   another.
+2. **Do not create a `classes` row for Unassigned.** It would appear in Education's
+   class pickers, timetable and gradebook, and the department's bucket would start
+   leaking into the school's academic record.
+3. **Do not add a second active enrolment to move a member.** Use promotion or
+   transfer. The unique key will now refuse the insert, and that refusal is the point.
+
+### 18.6 Open item
+
+The mobile taker screen (`Mobile/wbws_flutter_app/lib/`): 1269 lines, section-keyed in
+its state, its API calls (`getMezmurSheet(date, section:)`) and its offline outbox
+(`saveMezmurLocal(date, section, …)`; the outbox business key is `['date','section']`
+in `local_schema_v34.dart`). It cannot be converted without also converting the outbox
+key, which is the F8 data-loss surface — a change that must be compiled and exercised
+on a device, not reasoned about from a source tree.
