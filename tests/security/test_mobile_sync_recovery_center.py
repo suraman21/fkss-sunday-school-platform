@@ -212,7 +212,12 @@ def test_all_three_submit_flows_keep_exact_ref_and_block_late_autosave() -> None
             # Capture the exact operation in the toast closure, never a
             # mutable ref that another sheet's submission can replace.
             assert "late final LegacyOperationRef operation;" in text
-            assert f"operation = await _db.save{'Attendance' if name == 'attendance' else 'Mezmur'}Local(" in text
+            # sql/109: the mezmur sheet is class-keyed, so its durable write
+            # is saveMezmurClassLocal. Same contract (the exact ref is
+            # captured, never a mutable one), different axis.
+            save_symbol = "saveAttendanceLocal" if name == "attendance" \
+                else "saveMezmurClassLocal"
+            assert f"operation = await _db.{save_symbol}(" in text, name
             assert "onUndo: () => _undoSubmit(operation, epoch)" in text
             assert "_submittedUndoRef" not in text
             undo_start = "Future<void> _undoSubmit(LegacyOperationRef operation, int epoch)"
