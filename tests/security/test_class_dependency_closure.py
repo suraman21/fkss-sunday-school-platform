@@ -21,6 +21,17 @@ Q  admin/backend/services/HrSubmissionService.php
    then threw -- losing the audit record permanently while telling the
    reviewer it had failed.
 
+R  admin/backend/services/MezmurAttendanceService.php
+   fetchSectionSheet() calls MezmurSubmissionService::resolvedStatus(),
+   ::isLockedForTaker(), ::review() and reads ::STATUS_REVISION on the sheet
+   READ path, and never required that class. Every entry point happened to
+   load both (admin/api_mezmur.php L103-104, api/v1/routes/mezmur.php L38-39)
+   so the gap stayed latent -- but a NEW entry point (script, cron, job, route)
+   that requires only the attendance service would fatal on the taker's first
+   screen, and `php -l` cannot see it. This is the class-level twin of the Q
+   finding: Q was caught because an entry point lacked the class; R would not
+   be, because no current entry point does. Hence the service-level test below.
+
 The closure walker follows EVERY resolvable include, not just those naming a
 service: a service-only walk produced false positives in an earlier cycle by
 missing config.php (loads FeatureGate) and api/v1/core/database.php (loads
@@ -213,6 +224,54 @@ class EntryPointsLoadWhatTheyCall(unittest.TestCase):
         # HR services at all, so the closure check applies to the service
         # file only (kept as archived code).
         self.assertNotIn("HrSubmissionService.php", (ROOT / "api/v1/routes/hr.php").read_text(encoding="utf-8"))
+
+    def test_mezmur_attendance_service_loads_the_submission_service(self):
+        """Finding R: the sheet READ path must be able to load the class it calls.
+
+        MezmurAttendanceService::fetchSectionSheet() reaches into
+        MezmurSubmissionService for resolvedStatus(), isLockedForTaker(),
+        review() and STATUS_REVISION, with no class_exists() guard. The entry
+        points all happen to load it, so EntryPointsLoadWhatTheyCall stays green
+        even when this require_once is deleted -- which is exactly why the
+        invariant has to be pinned at the service, not the entry point.
+
+        The dependency is one-way on purpose: MezmurSubmissionService does NOT
+        require MezmurAttendanceService, so declaring it here creates no cycle.
+        (A pre-existing AttendanceWarningService <-> AttendanceMonthRollupService
+        cycle does exist; both sides are require_once and neither calls into the
+        other at include time, so it is benign and out of scope.)
+        """
+        svc = SERVICES / "MezmurAttendanceService.php"
+        self.assertTrue(svc.is_file(), "MezmurAttendanceService.php is missing")
+        body = strip_php_comments(svc.read_text(encoding="utf-8", errors="replace"))
+
+        # The defect only exists while these unguarded calls do.
+        called = {
+            cls for cls in static_calls(svc, service_index())
+            if cls == "MezmurSubmissionService"
+        }
+        self.assertIn(
+            "MezmurSubmissionService", called,
+            "fetchSectionSheet() no longer calls MezmurSubmissionService; if the "
+            "sheet-read path really dropped this dependency, delete this test "
+            "and the require_once together -- do not leave either half behind.",
+        )
+        self.assertFalse(
+            optional_guard(body, "MezmurSubmissionService"),
+            "optional_guard() is the class_exists() escape hatch. The sheet-read "
+            "path must not depend on it: a guard here would silently render an "
+            "unlocked, packet-less sheet instead of failing loudly.",
+        )
+
+        closure = {p.stem for p in include_closure(svc)}
+        self.assertIn(
+            "MezmurSubmissionService", closure,
+            "MezmurAttendanceService calls MezmurSubmissionService unguarded but "
+            "does not require it (directly or transitively). Any entry point that "
+            "loads only this service -- a script, a cron, a new route -- will "
+            "fatal on the taker's first screen, and php -l cannot detect it. "
+            "Restore: require_once __DIR__ . '/MezmurSubmissionService.php';",
+        )
 
     def test_audit_writers_load_the_audit_service(self):
         """Generalises Q: a service that records an audit trail must be able

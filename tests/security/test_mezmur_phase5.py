@@ -1755,7 +1755,15 @@ class MezmurDeploymentResilienceTests(unittest.TestCase):
     def test_section_sheet_marks_query_is_exception_safe(self):
         # fetchSectionSheet: marks read wrapped so a legacy DB degrades
         # to an unmarked sheet instead of WBSS-U01.
-        chunk = self.att_service.split("fetchSectionSheet")[1][:2200]
+        #
+        # Anchor on the DEFINITION, not the first mention. The old split on
+        # "fetchSectionSheet" assumed nothing above the method ever named it,
+        # so documenting the method in the file/class header silently moved the
+        # 2200-char window into the class preamble and failed this test while
+        # the guard it protects was still perfectly intact.
+        marker = "public static function fetchSectionSheet"
+        self.assertIn(marker, self.att_service, "fetchSectionSheet() definition vanished")
+        chunk = self.att_service.split(marker)[1][:2200]
         self.assertIn("try {", chunk)
         self.assertIn("catch (\\Throwable $e)", chunk)
         self.assertIn("$marks = [];", chunk)
