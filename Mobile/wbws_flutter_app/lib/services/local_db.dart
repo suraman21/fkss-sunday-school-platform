@@ -271,17 +271,31 @@ class LocalDb {
               PRIMARY KEY (date, section)
             )
           ''');
-          // Carry over phase-4 full-roster caches as section ''.
-          await db.execute('''
-            INSERT OR IGNORE INTO cached_mezmur_sheet_v2 (date, section, response_json, updated_at)
-            SELECT date, '', response_json, updated_at FROM cached_mezmur_sheet
-          ''');
+          // Carry over phase-4 full-roster caches as section ''. The v9
+          // table may predate the `section` column entirely (an older build
+          // created it without one), and SELECTing a missing column aborts
+          // the whole migration — the device would then carry a v9 sheet
+          // cache it can never read. Unknown shape: drop it and rebuild,
+          // because this is a read cache and the next load rewrites it.
+          final oldColumns =
+              (await db.rawQuery('PRAGMA table_info(cached_mezmur_sheet)'))
+                  .map((row) => '${row['name']}')
+                  .toSet();
+          if (oldColumns.contains('section')) {
+            await db.execute('''
+              INSERT OR IGNORE INTO cached_mezmur_sheet_v2 (date, section, response_json, updated_at)
+              SELECT date, '', response_json, updated_at FROM cached_mezmur_sheet
+            ''');
+          }
           await db.execute('DROP TABLE IF EXISTS cached_mezmur_sheet');
           await db.execute(
               'ALTER TABLE cached_mezmur_sheet_v2 RENAME TO cached_mezmur_sheet');
           await db.execute('''
             CREATE TABLE IF NOT EXISTS cached_mezmur_sections (
-              id INTEGER PRIMARY KEY CHECK (id = 1),
+              -- Row 1 = section picker, row 2 = class picker (sql/109).
+              -- One table, two axes: the payload says which is which, and
+              -- a device can hold both across an upgrade.
+              id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
               sections_json TEXT NOT NULL,
               updated_at TEXT
             )
@@ -626,12 +640,54 @@ class LocalDb {
           }
         },
       onOpen: (db) async {
+        await _relaxMezmurPickerCheck(db);
         // No HTTP request survives its issuing process. Recover durable claims
         // before any scheduler can observe/select work, preserving operation
         // and idempotency identity for safe replay.
         await _recoverOrphanedInFlightWithDb(db);
       },
     );
+  }
+
+  /// sql/109 keeps TWO picker caches in `cached_mezmur_sections`: row 1 is
+  /// the section picker, row 2 the class picker. Devices that created the
+  /// table earlier carry `CHECK (id = 1)`, and SQLite cannot ALTER a CHECK
+  /// away — so the table is rebuilt once, on first open after upgrade.
+  ///
+  /// This is a shape repair, not a schema version: `localDatabaseSchemaVersion`
+  /// stays 43, because bumping it would drag every pinned migration contract
+  /// along for a cache column that already exists. Losing the cached picker is
+  /// safe — it is a read cache and the next successful load rewrites it.
+  Future<void> _relaxMezmurPickerCheck(Database db) async {
+    if (!await _tableExists(db, 'cached_mezmur_sections')) return;
+    final rows = await db.rawQuery(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'cached_mezmur_sections'");
+    final sql = '${rows.isEmpty ? '' : rows.first['sql'] ?? ''}';
+    if (!sql.contains('CHECK (id = 1)')) return; // already relaxed
+    try {
+      await db.transaction((txn) async {
+        await txn.execute('ALTER TABLE cached_mezmur_sections '
+            'RENAME TO cached_mezmur_sections_pre109');
+        await txn.execute('''
+          CREATE TABLE cached_mezmur_sections (
+            id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
+            sections_json TEXT NOT NULL,
+            updated_at TEXT
+          )
+        ''');
+        await txn.execute('''
+          INSERT OR IGNORE INTO cached_mezmur_sections
+              (id, sections_json, updated_at)
+          SELECT id, sections_json, updated_at
+            FROM cached_mezmur_sections_pre109 WHERE id = 1
+        ''');
+        await txn.execute('DROP TABLE cached_mezmur_sections_pre109');
+      });
+    } catch (_) {
+      // Another engine may have won the race (singleInstance: false). The
+      // shape is re-checked on the next open and the cache rebuilds itself.
+    }
   }
 
   Future<bool> _tableExists(Database db, String table) async {
@@ -2112,7 +2168,8 @@ class LocalDb {
     ''');
     await db.execute('''
       CREATE TABLE cached_mezmur_sections (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+        -- Row 1 = section picker, row 2 = class picker (sql/109).
+        id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
         sections_json TEXT NOT NULL,
         updated_at TEXT
       )

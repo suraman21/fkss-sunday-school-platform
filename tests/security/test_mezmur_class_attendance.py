@@ -601,5 +601,49 @@ class MobileTakerContract(unittest.TestCase):
 
 
 
+class MobilePickerCacheShape(unittest.TestCase):
+    """The class picker lives in row 2 of a table built for row 1.
+
+    This is the kind of defect a screenshot review never catches: the Dart
+    compiled, the fake returned the list, and on a real device the INSERT
+    would hit `CHECK (id = 1)` and throw — the class picker would vanish
+    exactly when the phone was offline, which is when a cached picker
+    matters. These tests keep the constraint and the row honest.
+    """
+
+    def setUp(self):
+        self.db = read(ROOT / "Mobile" / "wbws_flutter_app" / "lib" /
+                       "services" / "local_db.dart")
+
+    def test_picker_table_admits_both_axes(self):
+        # No `CHECK (id = 1)` may survive on the mezmur picker table.
+        for m in re.finditer(r"CREATE TABLE(?: IF NOT EXISTS)? "
+                             r"cached_mezmur_sections \((.*?)\n\s*\)",
+                             self.db, re.S):
+            body = m.group(1)
+            self.assertIn("id IN (1, 2)", body, body)
+            self.assertNotIn("CHECK (id = 1)", body, body)
+
+    def test_existing_devices_are_repaired_on_open(self):
+        # ALTER cannot drop a CHECK, so the repair must rebuild the table,
+        # and it must run without a schema-version bump.
+        self.assertIn("_relaxMezmurPickerCheck", self.db)
+        self.assertIn("await _relaxMezmurPickerCheck(db);", self.db)
+        repair = self.db[self.db.find("Future<void> _relaxMezmurPickerCheck("):]
+        repair = repair[:repair.find("Future<bool> _tableExists(")]
+        self.assertIn("RENAME TO cached_mezmur_sections_pre109", repair)
+        self.assertIn("INSERT OR IGNORE INTO cached_mezmur_sections", repair)
+        self.assertIn("DROP TABLE cached_mezmur_sections_pre109", repair)
+
+    def test_v9_upgrade_survives_a_cache_without_section(self):
+        # A v9 cache created without `section` made the carry-over SELECT
+        # throw and aborted the migration; the shape must be probed first.
+        branch = self.db[self.db.find("if (oldVersion < 10)"):]
+        branch = branch[:branch.find("if (oldVersion < 11)")]
+        self.assertIn("PRAGMA table_info(cached_mezmur_sheet)", branch)
+        self.assertIn("oldColumns.contains('section')", branch)
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1234,6 +1234,14 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
                             border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10)),
                           ),
+                          // The classes come from ONE academic year. Naming
+                          // it here is the only place a taker can see which
+                          // year they are marking; without it a sheet looks
+                          // like it belongs to whenever "now" is.
+                          helperText: _academicYear == null
+                              ? null
+                              : 'Academic year $_academicYear',
+                          helperStyle: const TextStyle(fontSize: 10),
                           items: _classes
                               .map<DropdownMenuItem<int>>((c) =>
                                   DropdownMenuItem(
@@ -1343,7 +1351,12 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
                                         : _onUnassignedSheet
                                             ? 'Every active member is enrolled in a class this academic year.'
                                             : 'Enrol members in this class (Education → Classes), then pull down to refresh.',
+                                    // No action while nothing is picked — a
+                                    // Refresh button on an unpicked sheet
+                                    // would look like the fix for "Select a
+                                    // class", which it is not.
                                     action: _selectedClassId == null
+                                        ? null
                                         : TextButton.icon(
                                             onPressed: _loadSheet,
                                             icon: const Icon(Icons.refresh,
