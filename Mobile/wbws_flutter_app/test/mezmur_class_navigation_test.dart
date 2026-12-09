@@ -23,37 +23,70 @@ class TestApi implements ApiService {
   int get authorizationVersion => 2;
   @override
   int Function()? get sessionGenerationProvider => () => 1;
+  /// Class A = id 1, Class B = id 2, Unassigned = id 0 (sql/109).
+  static const classA = 1;
+  static const classB = 2;
+  static const unassigned = 0;
+
+  /// Set when the server refuses to resolve classes (no current academic
+  /// year). The screen must surface the reason, not render an empty picker.
+  bool classesRefused = false;
+
+  /// Last class id the screen asked for — proves id 0 travels as a class.
+  int? lastClassSheetId;
+
   @override
-  Future<ApiResponse> getMezmurSections() async => offline
-      ? ApiResponse.error('offline')
-      : ApiResponse(success: true, data: {
-          'sections': [
-            {'section': 'A', 'members': 1},
-            {'section': 'B', 'members': 1}
+  Future<ApiResponse> getMezmurClasses() async {
+    if (offline) return ApiResponse.error('offline');
+    if (classesRefused) {
+      return ApiResponse.error(
+          'No academic year is marked current, so class attendance cannot be '
+          'opened. Ask an administrator to activate the current academic year.');
+    }
+    return ApiResponse(success: true, data: {
+          'academic_year': '2026 EC',
+          'items': [
+            {'class_id': classA, 'class_name': 'Class A', 'members': 1},
+            {'class_id': classB, 'class_name': 'Class B', 'members': 1},
+            {
+              'class_id': unassigned,
+              'class_name': 'Unassigned',
+              'is_unassigned': true,
+              'members': 0
+            },
           ],
         });
-  ApiResponse sheet(String section) => ApiResponse(success: true, data: {
-        'date': date,
-        'section': section,
-        'members': [
-          {
-            'id': section == 'A' ? 1 : 2,
-            'student_name': 'Member $section',
-            'father_name': 'Test',
-            'member_code': 'M-$section',
-            'mark': 'absent'
-          }
-        ],
-        'submission_status': statuses[section] ?? '',
-        'locked': const {'submitted', 'approved', 'rejected'}
-            .contains(statuses[section]),
-      });
+  }
+
+  ApiResponse classSheet(int classId) {
+    final label = classId == classA ? 'A' : (classId == classB ? 'B' : 'U');
+    return ApiResponse(success: true, data: {
+      'date': date,
+      'class_id': classId,
+      'class_name': 'Class $label',
+      'is_unassigned': classId == unassigned,
+      'members': [
+        {
+          'id': classId == classA ? 1 : 2,
+          'student_name': 'Member $label',
+          'father_name': 'Test',
+          'member_code': 'M-$label',
+          'mark': 'absent'
+        }
+      ],
+      'submission_status': statuses['$classId'] ?? '',
+      'locked': const {'submitted', 'approved', 'rejected'}
+          .contains(statuses['$classId']),
+    });
+  }
+
   @override
-  Future<ApiResponse> getMezmurSheet(String date, {String? section}) async {
+  Future<ApiResponse> getMezmurClassSheet(String date, int classId) async {
+    lastClassSheetId = classId;
     if (offline) return ApiResponse.error('offline');
-    if (!delayed) return sheet(section!);
+    if (!delayed) return classSheet(classId);
     final c = Completer<ApiResponse>();
-    requests[section!] = c;
+    requests['$classId'] = c;
     return c.future;
   }
 
@@ -66,48 +99,52 @@ class TestDb implements LocalDb {
   final saved = <String, List<Map<String, dynamic>>>{};
   final writes = <String>[];
   bool refuseSave = false;
-  List<Map<String, dynamic>>? cachedSections;
+  List<Map<String, dynamic>>? cachedClasses;
   Completer<void>? delayedSubmit;
   LegacyOperationRef? undone;
   @override
-  Future<List<Map<String, dynamic>>?> getCachedMezmurSections() async =>
-      cachedSections;
+  Future<List<Map<String, dynamic>>?> getCachedMezmurClasses() async =>
+      cachedClasses;
   @override
-  Future<void> cacheMezmurSections(List<Map<String, dynamic>> sections) async {}
+  Future<String?> getCachedMezmurClassYear() async => null;
+  @override
+  Future<void> cacheMezmurClasses(
+      List<Map<String, dynamic>> classes, String? year) async {}
   @override
   Future<int> getPendingMezmurCount() async => 0;
   @override
   Future<List<Map<String, dynamic>>> getRejectedBatches() async => [];
   @override
-  Future<Map<String, dynamic>?> getCachedMezmurSheet(
-          String date, String section) async =>
-      sheets['$date:$section'];
+  Future<Map<String, dynamic>?> getCachedMezmurClassSheet(
+          String date, int classId) async =>
+      sheets['$date:$classId'];
   @override
-  Future<void> cacheMezmurSheet(
-      String date, String section, Map<String, dynamic> payload) async {
-    sheets['$date:$section'] =
+  Future<void> cacheMezmurClassSheet(
+      String date, int classId, Map<String, dynamic> payload) async {
+    sheets['$date:$classId'] =
         Map<String, dynamic>.from(jsonDecode(jsonEncode(payload)) as Map);
   }
 
   @override
-  Future<List<Map<String, dynamic>>> getPendingMezmurRecords(
-          String date, String section) async =>
-      saved['$date:$section'] ?? [];
+  Future<List<Map<String, dynamic>>> getPendingMezmurClassRecords(
+          String date, int classId) async =>
+      saved['$date:$classId'] ?? [];
   @override
-  Future<LegacyOperationRef> saveMezmurLocal(
-      String date, String section, List<Map<String, dynamic>> records,
+  Future<LegacyOperationRef> saveMezmurClassLocal(
+      String date, int classId, List<Map<String, dynamic>> records,
       {String packetKind = 'draft', DateTime? notBefore}) async {
     if (packetKind == 'submitted' && delayedSubmit != null) {
       await delayedSubmit!.future;
     }
     if (refuseSave) throw StateError('disk full');
-    writes.add('$date:$section:$packetKind');
-    saved['$date:$section'] = records
+    writes.add('$date:$classId:$packetKind');
+    saved['$date:$classId'] = records
         .map((e) => {...e, 'packet_kind': packetKind, 'sync_state': 'pending'})
         .toList();
+    // Same opaque outbox bucket the real LocalDb writes (sql/109).
     return LegacyOperationRef(
         kind: LegacyOperationKind.mezmur,
-        naturalKey: {'date': date, 'section': section},
+        naturalKey: {'date': date, 'section': 'class:$classId'},
         clientOpId: 'op-${writes.length}',
         packetKind: packetKind == 'submitted'
             ? LegacyPacketKind.submitted
@@ -139,6 +176,8 @@ class TestSync implements SyncService {
 }
 
 void main() {
+  // sql/109: Mezmur attendance is CLASS-based. Class A = id 1, Class B = id 2,
+  // and the Unassigned bucket = id 0 — a real, selectable sheet, not a mode.
   late TestApi api;
   late TestDb db;
   setUp(() {
@@ -158,7 +197,7 @@ void main() {
             db: db,
             sync: TestSync(),
             initialDate: api.date,
-            initialSection: 'A')));
+            initialSection: '${TestApi.classA}')));
     if (api.delayed) {
       await t.pump(const Duration(milliseconds: 100));
     } else {
@@ -166,14 +205,18 @@ void main() {
     }
   }
 
-  Future<void> switchTo(WidgetTester t, String section) async {
-    await t.tap(find.byType(DropdownButtonFormField<String>));
+  /// Picker label as the screen renders it (name + member count).
+  String labelFor(int classId) =>
+      classId == TestApi.unassigned ? 'Unassigned · 0' : 'Class ${classId == TestApi.classA ? 'A' : 'B'} · 1';
+
+  Future<void> switchTo(WidgetTester t, int classId) async {
+    await t.tap(find.byType(DropdownButtonFormField<int>));
     if (api.delayed) {
       await t.pump(const Duration(milliseconds: 350));
     } else {
       await t.pumpAndSettle();
     }
-    await t.tap(find.text('$section · 1').last);
+    await t.tap(find.text(labelFor(classId)).last);
     if (api.delayed) {
       await t.pump(const Duration(milliseconds: 350));
     } else {
@@ -183,57 +226,57 @@ void main() {
 
   testWidgets('submitted A remains view-only but B is selectable and editable',
       (t) async {
-    api.statuses['A'] = 'submitted';
+    api.statuses['1'] = 'submitted';
     await open(t);
     expect(
         t
-            .widget<DropdownButtonFormField<String>>(
-                find.byType(DropdownButtonFormField<String>))
+            .widget<DropdownButtonFormField<int>>(
+                find.byType(DropdownButtonFormField<int>))
             .onChanged,
         isNotNull);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member B Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsOneWidget);
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    expect(db.saved['${api.date}:B']?.single['packet_kind'], 'submitted');
-    await switchTo(t, 'A');
+    expect(db.saved['${api.date}:2']?.single['packet_kind'], 'submitted');
+    await switchTo(t, TestApi.classA);
     expect(find.text('Member A Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
   });
-  testWidgets('fast section change saves a marked draft before leaving',
+  testWidgets('fast class change saves a marked draft before leaving',
       (t) async {
     await open(t);
     await t.tap(find.text('P'));
-    await switchTo(t, 'B');
-    expect(db.saved['${api.date}:A']?.single['status'], 'present');
+    await switchTo(t, TestApi.classB);
+    expect(db.saved['${api.date}:1']?.single['status'], 'present');
     expect(find.text('Member B Test'), findsOneWidget);
   });
-  testWidgets('storage refusal keeps the unsaved section visible', (t) async {
+  testWidgets('storage refusal keeps the unsaved class visible', (t) async {
     await open(t);
     db.refuseSave = true;
     await t.tap(find.text('P'));
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member A Test'), findsOneWidget);
-    expect(find.text('A · 1'), findsOneWidget);
-    expect(find.text('B · 1'), findsNothing);
+    expect(find.text('Class A · 1'), findsOneWidget);
+    expect(find.text('Class B · 1'), findsNothing);
     expect(find.textContaining('storage refused'), findsOneWidget);
   });
   testWidgets('late A response does not replace B', (t) async {
     api.delayed = true;
     await open(t);
-    await switchTo(t, 'B');
-    api.requests['B']!.complete(api.sheet('B'));
+    await switchTo(t, TestApi.classB);
+    api.requests['2']!.complete(api.classSheet(TestApi.classB));
     await t.pumpAndSettle();
-    api.requests['A']!.complete(api.sheet('A'));
+    api.requests['1']!.complete(api.classSheet(TestApi.classA));
     await t.pumpAndSettle();
     expect(find.text('Member B Test'), findsOneWidget);
     expect(find.text('Member A Test'), findsNothing);
   });
   testWidgets('a queued submission stays locked when server still says draft',
       (t) async {
-    db.saved['${api.date}:A'] = [
+    db.saved['${api.date}:1'] = [
       {
         'member_id': 1,
         'status': 'present',
@@ -246,16 +289,16 @@ void main() {
     expect(find.text('Scan'), findsNothing);
   });
   for (final status in ['approved', 'rejected']) {
-    testWidgets('$status section still allows navigation', (t) async {
-      api.statuses['A'] = status;
+    testWidgets('$status class still allows navigation', (t) async {
+      api.statuses['1'] = status;
       await open(t);
-      await switchTo(t, 'B');
+      await switchTo(t, TestApi.classB);
       expect(find.text('Member B Test'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, 'Submit'), findsOneWidget);
     });
   }
   testWidgets('date picker is accessible for a submitted sheet', (t) async {
-    api.statuses['A'] = 'submitted';
+    api.statuses['1'] = 'submitted';
     await open(t);
     await t.tap(find.byIcon(Icons.calendar_today));
     await t.pumpAndSettle();
@@ -265,14 +308,14 @@ void main() {
     await open(t);
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    api.statuses['B'] = 'submitted';
-    await t.tap(find.byType(DropdownButtonFormField<String>));
+    api.statuses['2'] = 'submitted';
+    await t.tap(find.byType(DropdownButtonFormField<int>));
     await t.pump(const Duration(milliseconds: 250));
-    await t.tap(find.text('B · 1').last);
+    await t.tap(find.text('Class B · 1').last);
     await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('UNDO'));
     await t.pumpAndSettle();
-    expect(db.undone?.naturalKey['section'], 'A');
+    expect(db.undone?.naturalKey['section'], 'class:1');
     expect(find.text('Member B Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
   });
@@ -284,47 +327,47 @@ void main() {
     await t.pump();
     expect(
         t
-            .widget<DropdownButtonFormField<String>>(
-                find.byType(DropdownButtonFormField<String>))
+            .widget<DropdownButtonFormField<int>>(
+                find.byType(DropdownButtonFormField<int>))
             .onChanged,
         isNull);
     db.delayedSubmit!.complete();
     await t.pump();
     expect(
         t
-            .widget<DropdownButtonFormField<String>>(
-                find.byType(DropdownButtonFormField<String>))
+            .widget<DropdownButtonFormField<int>>(
+                find.byType(DropdownButtonFormField<int>))
             .onChanged,
         isNotNull);
   });
-  testWidgets('note-only draft is saved before section change', (t) async {
+  testWidgets('note-only draft is saved before class change', (t) async {
     await open(t);
     await t.tap(find.text('Member A Test'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'Section A note');
     await t.tap(find.text('Keep'));
     await t.pump();
-    await switchTo(t, 'B');
-    expect(db.saved['${api.date}:A']?.single['notes'], 'Section A note');
+    await switchTo(t, TestApi.classB);
+    expect(db.saved['${api.date}:1']?.single['notes'], 'Section A note');
   });
   testWidgets('queued A submission stays locked after navigating away and back',
       (t) async {
     await open(t);
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    await switchTo(t, 'B');
-    await switchTo(t, 'A');
+    await switchTo(t, TestApi.classB);
+    await switchTo(t, TestApi.classA);
     expect(find.text('Member A Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
   });
   testWidgets('delayed server draft cannot unlock a locally submitted sheet',
       (t) async {
-    db.sheets['${api.date}:A'] = api.sheet('A').data!;
+    db.sheets['${api.date}:1'] = api.classSheet(TestApi.classA).data!;
     api.delayed = true;
     await open(t);
     // Allow the cached sheet to be presented while its request is in flight.
     // The screen must still be usable after a cached load.
-    api.requests['A']!.complete(api.sheet('A'));
+    api.requests['1']!.complete(api.classSheet(TestApi.classA));
     await t.pumpAndSettle();
     api.delayed = true;
     final refresh =
@@ -332,54 +375,60 @@ void main() {
     await t.pump();
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    api.requests['A']!.complete(api.sheet('A'));
+    api.requests['1']!.complete(api.classSheet(TestApi.classA));
     await t.pumpAndSettle();
     await refresh;
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
   });
-  testWidgets('offline cached sections remain independently usable', (t) async {
-    api.statuses['A'] = 'submitted';
-    db.sheets['${api.date}:A'] = api.sheet('A').data!;
-    db.sheets['${api.date}:B'] = api.sheet('B').data!;
-    db.cachedSections = [
-      {'section': 'A', 'members': 1},
-      {'section': 'B', 'members': 1}
+  testWidgets('offline cached classes remain independently usable', (t) async {
+    api.statuses['1'] = 'submitted';
+    db.sheets['${api.date}:1'] = api.classSheet(TestApi.classA).data!;
+    db.sheets['${api.date}:2'] = api.classSheet(TestApi.classB).data!;
+    db.cachedClasses = [
+      {'class_id': TestApi.classA, 'class_name': 'Class A', 'members': 1},
+      {'class_id': TestApi.classB, 'class_name': 'Class B', 'members': 1},
+      {
+        'class_id': TestApi.unassigned,
+        'class_name': 'Unassigned',
+        'is_unassigned': true,
+        'members': 0
+      }
     ];
     api.offline = true;
     await open(t);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member B Test'), findsOneWidget);
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    expect(db.saved['${api.date}:B']?.single['packet_kind'], 'submitted');
+    expect(db.saved['${api.date}:2']?.single['packet_kind'], 'submitted');
   });
 
-  testWidgets('several sections of the same day can be taken in a row',
+  testWidgets('several classes of the same day can be taken in a row',
       (t) async {
     await open(t);
     // Section A: submit.
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    expect(db.saved['${api.date}:A']?.single['packet_kind'], 'submitted');
-    DropdownButtonFormField<String> picker() =>
-        t.widget<DropdownButtonFormField<String>>(
-            find.byType(DropdownButtonFormField<String>));
+    expect(db.saved['${api.date}:1']?.single['packet_kind'], 'submitted');
+    DropdownButtonFormField<int> picker() =>
+        t.widget<DropdownButtonFormField<int>>(
+            find.byType(DropdownButtonFormField<int>));
     expect(picker().onChanged, isNotNull,
-        reason: 'submitting A must not disable the section picker');
+        reason: 'submitting A must not disable the class picker');
     // Section B: still selectable, and it can be submitted too.
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member B Test'), findsOneWidget);
     expect(picker().onChanged, isNotNull);
     await t.tap(find.widgetWithText(OutlinedButton, 'Submit'));
     await t.pump();
-    expect(db.saved['${api.date}:B']?.single['packet_kind'], 'submitted');
+    expect(db.saved['${api.date}:2']?.single['packet_kind'], 'submitted');
     // Both submitted sheets stay view-only, and both stay reachable.
-    await switchTo(t, 'A');
+    await switchTo(t, TestApi.classA);
     expect(find.text('Member A Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
     expect(picker().onChanged, isNotNull);
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member B Test'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Submit'), findsNothing);
     expect(db.writes.where((w) => w.endsWith(':submitted')).length, 2);
@@ -406,11 +455,46 @@ void main() {
     await t.pumpAndSettle();
     expect(
         t
-            .widget<DropdownButtonFormField<String>>(
-                find.byType(DropdownButtonFormField<String>))
+            .widget<DropdownButtonFormField<int>>(
+                find.byType(DropdownButtonFormField<int>))
             .onChanged,
         isNotNull);
-    await switchTo(t, 'B');
+    await switchTo(t, TestApi.classB);
     expect(find.text('Member B Test'), findsOneWidget);
+  });
+
+  // ── the Unassigned bucket (sql/109) ──────────────────────────
+  testWidgets('the Unassigned bucket is selectable and markable',
+      (t) async {
+    await open(t);
+    // It is an option in the same picker, not a hidden mode.
+    await t.tap(find.byType(DropdownButtonFormField<int>));
+    await t.pumpAndSettle();
+    expect(find.text('Unassigned · 0'), findsWidgets);
+    await t.tap(find.text('Unassigned · 0').last);
+    await t.pumpAndSettle();
+    // id 0 went to the class endpoint as a class, not as "no class".
+    expect(api.lastClassSheetId, TestApi.unassigned);
+    // An empty bucket explains itself instead of showing a bare blank list.
+    expect(find.text('Nobody is unassigned'), findsOneWidget);
+  });
+
+  testWidgets('a class sheet queues under the class bucket, not a section',
+      (t) async {
+    await open(t);
+    await t.tap(find.text('P'));
+    await t.pump();
+    // LocalDb.saveMezmurClassLocal is what the screen must call; the fake
+    // records the same opaque bucket the real one writes.
+    expect(db.writes.first, '${api.date}:1:draft');
+    expect(db.undone, isNull);
+  });
+
+  testWidgets('a missing academic year is reported, never shown as no classes',
+      (t) async {
+    api.classesRefused = true;
+    await open(t);
+    expect(find.textContaining('no academic year'), findsOneWidget);
+    expect(find.byType(DropdownButtonFormField<int>), findsNothing);
   });
 }

@@ -73,7 +73,7 @@ class MobileScanSurfaceTests(unittest.TestCase):
         # Education + Mezmur remain the two scan surfaces.
         for src, save in (
             (self.edu, "saveAttendanceLocal"),
-            (self.mez, "saveMezmurLocal"),
+            (self.mez, "saveMezmurClassLocal"),
         ):
             self.assertIn("QrScanSheet.open", src)
             # Attendance exposes the actual callback for runtime regression
@@ -119,14 +119,18 @@ class MobileScanSurfaceTests(unittest.TestCase):
         self.assertIn("\u1265\u122d\u1203\u1295", self.wid)  # torch label
         self.assertIn("\u12dd\u130b", self.wid)  # close label
 
-    def test_section_picker_reads_server_items_and_labels_unassigned(self):
+    def test_class_picker_reads_server_items_and_labels_unassigned(self):
         # Server emits 'items'; takers must read it (with legacy fallback)
         # and render the em-dash placeholder as a friendly label.
-        # (HR's section picker was retired with HR attendance, 2026-10-07.)
+        # (HR's section picker was retired with HR attendance, 2026-10-07;
+        #  sql/109 then moved the MEZMUR picker from sections to classes, so
+        #  the axis token changed while the parsing rule did not.)
         for src in (self.mez,):
-            self.assertIn("res.data!['items'] ?? res.data!['sections']", src)
+            self.assertIn("res.data!['items'] ?? res.data!['classes']", src)
             self.assertIn("_sectionLabel", src)
             self.assertIn("\u12eb\u120d\u1270\u1218\u12f0\u1261", src)
+            # id 0 is the Unassigned bucket, rendered as a bucket, not a dash
+            self.assertIn("is_unassigned", src)
 
     def test_login_uses_school_logo_asset(self):
         logo = APP / "assets" / "logo_school.png"

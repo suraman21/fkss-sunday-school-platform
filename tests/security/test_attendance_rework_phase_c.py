@@ -87,7 +87,7 @@ class DefaultAbsentSheetContracts(unittest.TestCase):
         # draft IS the whole roster — the partial-row filter is gone
         # (server drafts merge-upsert; submits still replace).
         for src, save in ((self.edu, "saveAttendanceLocal"),
-                          (self.mez, "saveMezmurLocal")):
+                          (self.mez, "saveMezmurClassLocal")):
             self.assertNotIn("'${r['status'] ?? ''}'.isNotEmpty", src)
             # Attendance now returns durable-save success to its transition
             # guard; Mezmur still returns void. Both persist the full roster.

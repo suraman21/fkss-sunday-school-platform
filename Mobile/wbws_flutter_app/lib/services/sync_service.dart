@@ -19,6 +19,23 @@ import 'telemetry_service.dart';
 /// UI writes SQLite only. One worker sends. Retries wait on the in-flight
 /// future instead of returning "Sending…". Idempotency-Key makes peak-hour
 /// double posts safe.
+/// The outbox bucket prefix for a class-keyed Mezmur sheet (sql/109).
+///
+/// The durable outbox keys Mezmur packets by (date, section) and that column
+/// is its business key, so a class sheet rides the same column with this
+/// prefix rather than growing the schema. Legacy packets keep a bare section
+/// name, which is why the drain can tell them apart without ambiguity.
+const kMezmurClassBucketPrefix = 'class:';
+
+/// class id for a bucket key produced by the app above, or null when the key
+/// is a legacy section name.
+int? _mezmurClassIdFromBucket(String bucket) {
+  final key = bucket.trim();
+  if (!key.startsWith(kMezmurClassBucketPrefix)) return null;
+  final id = int.tryParse(key.substring(kMezmurClassBucketPrefix.length));
+  return (id == null || id < 0) ? null : id;
+}
+
 class SyncService {
   static final SyncService _instance = SyncService._internal();
   factory SyncService() => _instance;
@@ -660,7 +677,7 @@ class SyncService {
                 executionSource: source.storageValue);
       case LegacyOperationKind.mezmur:
         final date = '${operation.naturalKey['date'] ?? ''}';
-        final section = '${operation.naturalKey['section'] ?? ''}';
+        final bucket = '${operation.naturalKey['section'] ?? ''}';
         final records = rows
             .map((row) => <String, dynamic>{
                   'member_id': row['member_id'],
@@ -668,13 +685,37 @@ class SyncService {
                   'notes': row['notes'] ?? '',
                 })
             .toList(growable: false);
+        final kind = operation.packetKind == LegacyPacketKind.submitted
+            ? 'submitted'
+            : 'draft';
+
+        // sql/109 turned the axis from sections to classes. The drain must
+        // route BOTH shapes, because a phone that updated mid-day can hold
+        // an old packet next to a new one:
+        //
+        //   'class:<id>'  → the class endpoint, class_id as an integer
+        //   anything else → the legacy section endpoint, unchanged
+        //
+        // The key is parsed here and nowhere else, so the wire contract
+        // stays explicit instead of relying on the server to guess.
+        final classKey = _mezmurClassIdFromBucket(bucket);
+        if (classKey != null) {
+          return _api.saveMezmurClassSheet(
+            date,
+            classKey,
+            records,
+            kind: kind,
+            clientOpId: operation.clientOpId,
+            attemptUid: attemptUid,
+            attemptNumber: claim.attemptCount,
+            executionSource: source.storageValue,
+          );
+        }
         return _api.saveMezmurSheet(
           date,
           records,
-          section: section,
-          kind: operation.packetKind == LegacyPacketKind.submitted
-              ? 'submitted'
-              : 'draft',
+          section: bucket,
+          kind: kind,
           clientOpId: operation.clientOpId,
           attemptUid: attemptUid,
           attemptNumber: claim.attemptCount,

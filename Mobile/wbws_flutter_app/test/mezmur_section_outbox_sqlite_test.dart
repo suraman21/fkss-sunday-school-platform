@@ -59,4 +59,81 @@ void main() {
     expect(afterB.single['client_op_id'], b.clientOpId);
     expect(afterB.single['packet_kind'], 'submitted');
   });
+
+  test('a class sheet and a legacy section sheet coexist for the same day',
+      () async {
+    const date = '2026-11-02';
+    // A packet an older app version queued: section-scoped, still draining.
+    final legacy = await db.saveMezmurLocal(
+        date,
+        'A',
+        [
+          {'member_id': 1, 'status': 'present'}
+        ],
+        packetKind: 'submitted');
+    // A class sheet from this version. Same day, same table, different axis.
+    final klass = await db.saveMezmurClassLocal(
+        date,
+        12,
+        [
+          {'member_id': 2, 'status': 'absent'}
+        ],
+        packetKind: 'draft');
+
+    expect(klass.clientOpId, isNot(legacy.clientOpId),
+        reason: 'the two packets must not collapse into one operation');
+
+    final legacyRows = await db.getPendingMezmurRecords(date, 'A');
+    final classRows = await db.getPendingMezmurClassRecords(date, 12);
+    expect(legacyRows.single['status'], 'present');
+    expect(classRows.single['status'], 'absent');
+    expect(classRows.single['packet_kind'], 'draft');
+
+    // The bucket the drain parses, and the reason it can: the column is
+    // opaque, so the class key survives a round trip untouched.
+    expect(klass.naturalKey['section'], 'class:12');
+    expect(LocalDb.mezmurClassBucketKey(0), 'class:0');
+    expect(LocalDb.mezmurClassBucketKey(12), 'class:12');
+
+    // Two different classes never share a bucket either.
+    final other = await db.saveMezmurClassLocal(
+        date,
+        13,
+        [
+          {'member_id': 3, 'status': 'late'}
+        ]);
+    expect(other.clientOpId, isNot(klass.clientOpId));
+    expect((await db.getPendingMezmurClassRecords(date, 13)).single['status'],
+        'late');
+    expect((await db.getPendingMezmurClassRecords(date, 12)).single['status'],
+        'absent', reason: 'saving one class must not disturb another');
+  });
+
+  test('a class sheet cache never overwrites a legacy section cache',
+      () async {
+    const date = '2026-11-03';
+    await db.cacheMezmurSheet(date, 'A', {'marker': 'legacy'});
+    await db.cacheMezmurClassSheet(date, 12, {'marker': 'class'});
+    expect((await db.getCachedMezmurSheet(date, 'A'))?['marker'], 'legacy');
+    expect((await db.getCachedMezmurClassSheet(date, 12))?['marker'], 'class');
+  });
+
+  test('the class picker cache round-trips and carries its academic year',
+      () async {
+    await db.cacheMezmurClasses([
+      {'class_id': 12, 'class_name': 'Class 3', 'members': 4},
+      {
+        'class_id': 0,
+        'class_name': 'Unassigned',
+        'is_unassigned': true,
+        'members': 2
+      },
+    ], '2026 EC');
+    final cached = await db.getCachedMezmurClasses();
+    expect(cached?.length, 2);
+    expect(cached?.last['is_unassigned'], true);
+    expect(await db.getCachedMezmurClassYear(), '2026 EC');
+    // The section picker cache is a DIFFERENT row and stays untouched.
+    expect(await db.getCachedMezmurSections(), isNull);
+  });
 }

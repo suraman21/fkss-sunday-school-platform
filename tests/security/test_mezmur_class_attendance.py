@@ -541,5 +541,65 @@ class NullableKeyHole(unittest.TestCase):
 
 
 
+class MobileTakerContract(unittest.TestCase):
+    """The taker app is class-keyed, and the offline outbox stays compatible.
+
+    The outbox's business key is (date, section) and that column is the F8
+    data-loss surface: changing it would strand every packet queued by an older
+    app. A class sheet therefore rides the same column under an opaque
+    `class:<id>` bucket, which the drain parses in exactly one place.
+    """
+
+    def setUp(self):
+        base = ROOT / "Mobile" / "wbws_flutter_app" / "lib"
+        self.screen = read(base / "screens" / "mezmur" / "mezmur_attendance.dart")
+        self.db = read(base / "services" / "local_db.dart")
+        self.sync = read(base / "services" / "sync_service.dart")
+        self.api = read(base / "services" / "api_service.dart")
+
+    def test_screen_is_class_keyed(self):
+        self.assertIn("getMezmurClasses()", self.screen)
+        self.assertIn("getMezmurClassSheet(date, classId)", self.screen)
+        self.assertIn("_selectedClassId", self.screen)
+        # the section axis is gone, not merely unused
+        for gone in ("_selectedSection", "getMezmurSheet(date, section:"):
+            self.assertNotIn(gone, self.screen, gone)
+
+    def test_unassigned_is_selectable_not_special_cased(self):
+        # id 0 must travel through the same call as a real class, and the
+        # picker must render it as a bucket with members, not as "no class".
+        self.assertIn("is_unassigned", self.screen)
+        self.assertIn("int? _selectedClassId", self.screen)
+        self.assertIn("Nobody is unassigned", self.screen)
+
+    def test_outbox_reuses_the_business_key_without_a_migration(self):
+        self.assertIn("'class:$classId'", self.db)
+        self.assertIn("mezmurClassBucketKey", self.db)
+        # no schema bump: the version constant is untouched by this change
+        self.assertIn("const localDatabaseSchemaVersion = 43;",
+                      read(ROOT / "Mobile" / "wbws_flutter_app" / "lib" /
+                           "services" / "local_schema_v34.dart"))
+
+    def test_drain_routes_both_shapes(self):
+        # A phone updating mid-day can hold a legacy packet beside a new one.
+        self.assertIn("kMezmurClassBucketPrefix", self.sync)
+        self.assertIn("_mezmurClassIdFromBucket", self.sync)
+        self.assertIn("saveMezmurClassSheet", self.sync)
+        self.assertIn("saveMezmurSheet(", self.sync)
+
+    def test_no_academic_year_names_the_fix(self):
+        self.assertIn("activate the current academic year", self.api + self.screen
+                      + read(ROOT / "admin" / "backend" / "services" /
+                             "MezmurClassService.php"))
+
+    def test_sheet_cache_buckets_do_not_collide(self):
+        # A legacy section cache and a class cache for the same day must not
+        # overwrite each other; the class cache uses the opaque bucket key.
+        self.assertIn("cacheMezmurClassSheet", self.db)
+        self.assertIn("getCachedMezmurClassSheet", self.db)
+        self.assertIn("'id': 2", self.db)  # separate picker-cache row
+
+
+
 if __name__ == "__main__":
     unittest.main()

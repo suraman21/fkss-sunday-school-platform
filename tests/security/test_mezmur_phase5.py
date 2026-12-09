@@ -314,10 +314,12 @@ class MezmurPhase5Tests(unittest.TestCase):
 
     # ── mobile v2: teacher clone ──────────────────────────────
     def test_mobile_screen_teacher_clone(self):
+        # sql/109: the axis is a CLASS. The old section calls must be gone from
+        # the taker screen, not merely unused beside the new ones.
         for token in [
-            "_loadSections()",
-            "getMezmurSections()",
-            "cacheMezmurSections(",
+            "_loadClasses()",
+            "getMezmurClasses()",
+            "cacheMezmurClasses(",
             "'present',\n    'absent',\n    'late',\n    'excused',",
             "_statusBtn('E', 'excused'",
             "_editNote(",
@@ -348,11 +350,23 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertNotIn("_program", self.analytics)
         self.assertNotIn("program_type", self.analytics)
 
-    def test_mobile_outbox_is_section_scoped(self):
-        self.assertIn("saveMezmurLocal(_selectedDate, section, _records()", self.screen)
-        self.assertIn("getPendingMezmurRecords(date, section)", self.screen)
-        self.assertIn("cacheMezmurSheet(_selectedDate, section", self.screen)
-        self.assertIn("getMezmurSheet(date, section: section)", self.screen)
+    def test_mobile_outbox_is_class_scoped(self):
+        # The durable outbox still keys on (date, section) — that column is the
+        # business key and changing it is the F8 data-loss surface. A class
+        # sheet rides it with an opaque `class:<id>` bucket instead, so the
+        # screen must call the class-scoped helpers and never the raw ones.
+        self.assertIn("saveMezmurClassLocal(_selectedDate, classId", self.screen)
+        self.assertIn("getPendingMezmurClassRecords(date, classId)", self.screen)
+        self.assertIn("cacheMezmurClassSheet(_selectedDate, classId", self.screen)
+        self.assertIn("getMezmurClassSheet(date, classId)", self.screen)
+        for legacy in [
+            "getMezmurSections(",
+            "cacheMezmurSections(",
+            "getCachedMezmurSections(",
+            "saveMezmurLocal(",
+            "getMezmurSheet(",
+        ]:
+            self.assertNotIn(legacy, self.screen, legacy + " still in the taker screen")
 
     # ── php -l (when a PHP CLI is available) ──────────────────
     def test_php_lint_new_backend_files(self):
@@ -1806,7 +1820,10 @@ class MezmurDeploymentResilienceTests(unittest.TestCase):
         # the outdated-server hint now lives only in the error path,
         # and the warning banner family is still used for returns/lock.
         self.assertNotIn("_staleServer", self.screen)
-        self.assertIn("sql/024_mezmur_submissions.sql", self.screen)
+        # sql/109 added a migration the taker screen now depends on, so the
+        # outdated-server hint must name it (the old 024 alone would send an
+        # admin after the wrong fix).
+        self.assertIn("sql/109_mezmur_class_attendance.sql", self.screen)
         self.assertIn("StatusBanner.warning", self.screen)
 
     # ── 3. bounded POSTs (no more Saving… forever) ──────────────

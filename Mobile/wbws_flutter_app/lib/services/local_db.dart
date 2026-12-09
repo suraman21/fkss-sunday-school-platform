@@ -4819,6 +4819,25 @@ class LocalDb {
     );
   }
 
+  /// Queue one CLASS sheet (sql/109).
+  ///
+  /// [section] stays the outbox bucket key, so the durable row, the business
+  /// key the rein-drain uses and the uniqueness of two same-day packets all
+  /// keep working without a schema change. The value is opaque here — the
+  /// screen passes the class key, and the drain reads it back.
+  Future<LegacyOperationRef> saveMezmurClassLocal(
+      String date, int classId, List<Map<String, dynamic>> records,
+      {String packetKind = 'draft', DateTime? notBefore}) {
+    return saveMezmurLocal(date, 'class:$classId', records,
+        packetKind: packetKind, notBefore: notBefore);
+  }
+
+  /// Pending rows for one CLASS sheet.
+  Future<List<Map<String, dynamic>>> getPendingMezmurClassRecords(
+      String date, int classId) {
+    return getPendingMezmurRecords(date, 'class:$classId');
+  }
+
   /// Pending packets grouped by (date, section).
   Future<List<Map<String, dynamic>>> getPendingMezmur() async {
     final db = await database;
@@ -4928,6 +4947,83 @@ class LocalDb {
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ── class-based sheets (sql/109) ────────────────────────────
+  //
+  // The sheet cache is keyed (date, section) by PRIMARY KEY, and no migration
+  // is needed to hold a class sheet in it: the section slot is used as an
+  // OPAQUE bucket key ("class:<id>"), exactly as the outbox does. A class
+  // sheet and a legacy section sheet for the same day therefore never
+  // overwrite each other, and offline history written by older app versions
+  // stays readable under its own key.
+  static String mezmurClassBucketKey(int classId) => 'class:$classId';
+
+  Future<void> cacheMezmurClassSheet(
+          String date, int classId, Map<String, dynamic> payload) =>
+      cacheMezmurSheet(date, mezmurClassBucketKey(classId), payload);
+
+  Future<Map<String, dynamic>?> getCachedMezmurClassSheet(
+          String date, int classId) =>
+      getCachedMezmurSheet(date, mezmurClassBucketKey(classId));
+
+  /// Warm cache for the [Class ▾] picker (offline parity).
+  ///
+  /// Separate row from the section pickers on purpose: a class list and a
+  /// section list are different axes, and reusing the section cache would
+  /// show the taker the old axis after an upgrade.
+  Future<void> cacheMezmurClasses(
+      List<Map<String, dynamic>> classes, String? academicYear) async {
+    final db = await database;
+    await db.insert(
+        'cached_mezmur_sections',
+        {
+          'id': 2,
+          'sections_json': jsonEncode({
+            'year': academicYear,
+            'items': classes,
+          }),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<List<Map<String, dynamic>>?> getCachedMezmurClasses() async {
+    final db = await database;
+    try {
+      final rows = await db.query('cached_mezmur_sections', where: 'id = 2');
+      if (rows.isEmpty) return null;
+      final raw = rows.first['sections_json'] as String?;
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final items = decoded['items'];
+      if (items is! List) return null;
+      return items
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The academic year the cached class list belongs to (null when the cache
+  /// predates classes or holds none).
+  Future<String?> getCachedMezmurClassYear() async {
+    final db = await database;
+    try {
+      final rows = await db.query('cached_mezmur_sections', where: 'id = 2');
+      if (rows.isEmpty) return null;
+      final raw = rows.first['sections_json'] as String?;
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final year = '${decoded['year'] ?? ''}'.trim();
+      return year.isEmpty ? null : year;
     } catch (_) {
       return null;
     }
