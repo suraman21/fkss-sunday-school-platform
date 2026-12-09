@@ -401,5 +401,44 @@ class FailLoudYearContract(unittest.TestCase):
 
 
 
+class WebConsoleContract(unittest.TestCase):
+    """The department console inspects class sheets; history stays history."""
+
+    def setUp(self):
+        self.js = read(ROOT / "frontend" / "js" / "mezmur.js")
+        self.php = read(ROOT / "frontend" / "pages" / "mezmur_dept.php")
+
+    def test_class_picker_is_the_axis(self):
+        self.assertIn("action=classes", self.js)
+        self.assertIn("mzViewClass", self.php)
+        self.assertIn("action=class_sheet", self.js)
+
+    def test_unassigned_is_selectable_from_the_picker(self):
+        # class_id 0 must survive the picker -> request round trip, or the
+        # bucket exists server-side and is unreachable from the console.
+        self.assertIn("is_unassigned", self.js)
+        self.assertIn("parseInt(raw, 10) || 0", self.js)
+
+    def test_legacy_history_is_a_separate_labelled_path(self):
+        self.assertIn("mzViewLegacySection", self.php)
+        self.assertIn("Section history (legacy)", self.php)
+        self.assertIn("viewLegacySheet", self.js)
+        self.assertIn("legacy section packet (as recorded)", self.js)
+        # history must never be silently re-mapped onto today's classes
+        self.assertNotIn("class_label", self.js)
+
+    def test_missing_academic_year_is_surfaced_not_hidden(self):
+        # The picker must show the server's reason instead of an empty list.
+        body = self.js.split("function loadClasses(")[1].split("function classOptionsHtml")[0]
+        self.assertIn("d.status !== 'success'", body)
+        self.assertIn("window.toast(msg, 'e')", body)
+
+    def test_console_never_writes_marks(self):
+        # Read-only console: taking attendance stays in the mobile app.
+        self.assertNotIn("action=class_save_sheet", self.js)
+        self.assertNotIn("Mezmur.setMark(", self.js)
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -233,9 +233,14 @@ class MezmurPhase5Tests(unittest.TestCase):
     def test_web_attendance_is_readonly_review_console(self):
         # The department INSPECTS and REVIEWS; taking attendance lives
         # exclusively in the mobile app (product decision 2026-08-28).
+        # sql/109: the axis is a CLASS picker (mzViewClass); the section
+        # picker survives ONLY as legacy history, because section-era
+        # packets hold no class id and cannot be re-derived.
         for token in [
-            "action=sections",
-            "mzViewSection",
+            "action=classes",
+            "mzViewClass",
+            "mzViewLegacySection",
+            "viewLegacySheet",
             "viewSheet",
             "quickReview",
             "mzRvDecision",
@@ -279,7 +284,10 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertIn("Read-only — sheets are recorded and submitted from the mobile app.", self.shell)
         self.assertIn("Review Queue", self.shell)
         self.assertNotIn("Take Attendance", self.shell)
-        self.assertIn('id="mzViewSection"', self.shell)
+        self.assertIn('id="mzViewClass"', self.shell)
+        self.assertIn('id="mzViewLegacySection"', self.shell)
+        # the legacy picker is labelled as history, not as a live axis
+        self.assertIn("Section history (legacy)", self.shell)
 
     def test_program_types_removed_from_web_ui(self):
         self.assertNotIn("mzAttProgram", self.shell)
