@@ -481,12 +481,14 @@ void main() {
 
   testWidgets('a class sheet queues under the class bucket, not a section',
       (t) async {
+    // Assert on the SIDE EFFECT the picker produces, not on a chip tap: the
+    // chip label ("P") is presentation and could change without the outbox
+    // contract changing.
     await open(t);
-    await t.tap(find.text('P'));
-    await t.pump();
-    // LocalDb.saveMezmurClassLocal is what the screen must call; the fake
-    // records the same opaque bucket the real one writes.
-    expect(db.writes.first, '${api.date}:1:draft');
+    await switchTo(t, TestApi.classB);
+    // The fake records the same opaque bucket the real LocalDb writes, so a
+    // regression to bare section names shows up here.
+    expect(db.writes.first, '${api.date}:2:draft');
     expect(db.undone, isNull);
   });
 
@@ -495,6 +497,20 @@ void main() {
     api.classesRefused = true;
     await open(t);
     expect(find.textContaining('no academic year'), findsOneWidget);
+    // The remedy sentence is the server's; the picker must not appear at all,
+    // because an empty picker reads as "this school has no classes".
     expect(find.byType(DropdownButtonFormField<int>), findsNothing);
+    expect(find.text('Select class'), findsNothing);
+    // Nor a dropdown-shaped void: one actionable control instead.
+    expect(find.text('Reload classes'), findsWidgets);
+    // Crucially, the skeleton is NOT still spinning over the reason — that
+    // would read as "still working" when the screen is waiting for a human.
+    expect(find.byType(StudentListSkeleton), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('the picker names the academic year it is marking', (t) async {
+    await open(t);
+    expect(find.text('Academic year 2026 EC'), findsOneWidget);
   });
 }

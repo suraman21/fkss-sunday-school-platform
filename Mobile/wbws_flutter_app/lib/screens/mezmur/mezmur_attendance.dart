@@ -344,7 +344,19 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
       return;
     }
     final classId = _selectedClassId;
-    if (classId == null) return;
+    if (classId == null) {
+      // Nothing to load: the server refused the class list, or no class is
+      // picked yet. Returning while `_loading` is still true would leave the
+      // skeleton on top of the reason forever, which reads as "still working"
+      // when the screen is in fact waiting for a human.
+      if (mounted && before == _loadEpoch && (_loading || !_rosterReady)) {
+        setState(() {
+          _loading = false;
+          _rosterReady = true;
+        });
+      }
+      return;
+    }
     final date = _selectedDate;
     final epoch = ++_loadEpoch;
     final owner = _api.userId;
@@ -1218,7 +1230,19 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
                   flex: 3,
                   child: _loadingClasses
                       ? const LinearProgressIndicator()
-                      : DropdownButtonFormField<int>(
+                      : _classes.isEmpty
+                          // The class list is empty because the server refused
+                          // (its reason is in the banner below) or because no
+                          // class exists yet. A dropdown with no items is not
+                          // an explanation, and the retry is the only thing a
+                          // taker can act on.
+                          ? TextButton.icon(
+                              onPressed: _loadClasses,
+                              icon: const Icon(Icons.refresh, size: 18),
+                              label: const Text('Reload classes',
+                                  style: TextStyle(fontSize: 13)),
+                            )
+                          : DropdownButtonFormField<int>(
                           key: _classFieldKey,
                           value: _selectedClassId != null &&
                                   _classes.any(
@@ -1279,7 +1303,11 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
           ),
 
           if (_members.isNotEmpty && _error == null) _progressStrip(),
-          if (_error != null) StatusBanner.error(_error!, onRetry: _loadSheet),
+          // With no class open there is no sheet to retry — the failure is
+          // the class list itself, so the retry has to re-resolve classes.
+          if (_error != null)
+            StatusBanner.error(_error!,
+                onRetry: _selectedClassId == null ? _loadClasses : _loadSheet),
           if (_returnNote != null &&
               _returnNote!.isNotEmpty &&
               !_locked &&
