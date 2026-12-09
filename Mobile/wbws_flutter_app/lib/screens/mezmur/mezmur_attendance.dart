@@ -1257,15 +1257,15 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
                                 horizontal: 12, vertical: 10),
                             border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10)),
+                            // The classes come from ONE academic year. Naming
+                            // it here is the only place a taker can see which
+                            // year they are marking; without it a sheet looks
+                            // like it belongs to whenever "now" is.
+                            helperText: _academicYear == null
+                                ? null
+                                : 'Academic year $_academicYear',
+                            helperStyle: const TextStyle(fontSize: 10),
                           ),
-                          // The classes come from ONE academic year. Naming
-                          // it here is the only place a taker can see which
-                          // year they are marking; without it a sheet looks
-                          // like it belongs to whenever "now" is.
-                          helperText: _academicYear == null
-                              ? null
-                              : 'Academic year $_academicYear',
-                          helperStyle: const TextStyle(fontSize: 10),
                           items: _classes
                               .map<DropdownMenuItem<int>>((c) =>
                                   DropdownMenuItem(
