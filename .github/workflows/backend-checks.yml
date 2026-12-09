@@ -745,7 +745,10 @@ jobs:
 
       - name: DIAGNOSTIC surface APK build failures as annotations
         if: failure()
-        run: tail -n 45 /tmp/apk-build.log | sed 's/^/::error::DIAG /'
+        run: |
+          grep -nE "FAILURE:|What went wrong|Execution failed|^e: |^Error:|Caused by:|\* Where:" -A4 /tmp/apk-build.log | head -c 6000 | sed 's/^/::error::DIAG /'
+          echo "::error::DIAG last-lines:"
+          tail -n 6 /tmp/apk-build.log | sed 's/^/::error::DIAG /'
 
       - name: Confirm the wrapper was injected rather than committed
         run: |
