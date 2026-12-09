@@ -748,7 +748,7 @@ jobs:
         run: |
           awk '/Test failed\. See exception logs above\./ {print; found=1} /═══/ {buf=""} {buf=buf"\n"$0; n++; if (n>14) {split(buf,a,"\n"); buf=""; for(i=2;i<=length(a);i++) if (a[i]!="") buf=buf"\n"a[i]}}' /tmp/apk-build.log >/dev/null
           grep -nE "^[0-9]+:[0-9]+ \+[0-9]+" /tmp/apk-build.log | tail -1 | sed 's/^/::error::DIAG SUMMARY /'
-          grep -nE "(Expected|Actual|Which|Exception|Error):" /tmp/apk-build.log | cut -c1-260 | head -30 | sed 's/^/::error::DIAG /'
+          grep -nE "(Expected|Actual|Which|Exception|Error|test/mezmur)" /tmp/apk-build.log | grep -viE "^[0-9]+: *(-|#)" | cut -c1-260 | head -30 | sed 's/^/::error::DIAG /'
 
       - name: Confirm the wrapper was injected rather than committed
         run: |
