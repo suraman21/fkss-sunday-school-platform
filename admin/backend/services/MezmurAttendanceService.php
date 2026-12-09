@@ -28,6 +28,14 @@ namespace App\Services;
 require_once __DIR__ . '/MemberCategory.php';
 require_once __DIR__ . '/DepartmentStatusService.php';
 require_once __DIR__ . '/MemberSectionPeriodService.php';
+// fetchSectionSheet() calls resolvedStatus() / isLockedForTaker() / review() and
+// reads STATUS_REVISION — all MezmurSubmissionService — on the sheet-READ path,
+// unguarded. Every current caller happened to load that class first, so the gap
+// was latent, not visible: a new entry point (script, job, route) that requires
+// only this service would fatal on the taker's first screen, which `php -l`
+// cannot catch. One-way dependency: MezmurSubmissionService does NOT require this
+// class, so there is no cycle.
+require_once __DIR__ . '/MezmurSubmissionService.php';
 
 final class MezmurAttendanceService
 {
