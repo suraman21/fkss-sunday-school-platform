@@ -2541,15 +2541,6 @@
         }).catch(function () { return classesState; });
     }
 
-    /** The class list for a picker, or a loud message when it is unusable. */
-    function classOptionsHtml(selected) {
-        return classesState.items.map(function (c) {
-            var k = classKeyOf(c);
-            return '<option value="' + esc(k) + '"' + (String(k) === String(selected) ? ' selected' : '') + '>' +
-                esc(classLabelOf(c)) + '</option>';
-        }).join('');
-    }
-
     // ── LEGACY section selector — history only ────────────────
     // Still reads action=sections because that is where the section-era
     // packets live. Nothing here decides who is on today's sheets.
