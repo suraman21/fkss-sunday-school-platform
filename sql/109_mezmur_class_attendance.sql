@@ -207,15 +207,41 @@ SET @sql := IF(@col = 0,
     'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+--     The key CANNOT list class_id or academic_year_id directly. Both are
+--     NULLABLE, and MySQL never compares NULLs in a unique index, so an
+--     Unassigned packet (class_id NULL) would be completely unconstrained:
+--     two concurrent saves could open two Unassigned packets for one
+--     class-day. A generated "key value" collapses the pair into one
+--     NON-NULL column: 0 for the Unassigned bucket, the class id otherwise.
+--     Same trick as active_lock / class_key_lock above.
+SET @has_keyval := (SELECT COUNT(*) FROM information_schema.columns
+                     WHERE table_schema = @db AND table_name = 'mezmur_submissions'
+                       AND column_name = 'packet_key_val');
+SET @sql := IF(@has_keyval = 0,
+    'ALTER TABLE `mezmur_submissions`
+       ADD COLUMN `packet_key_val` INT UNSIGNED
+         GENERATED ALWAYS AS (IFNULL(`class_id`, 0)) STORED
+         COMMENT ''class_key_lock + this identify a packet; non-NULL so the unique key binds the Unassigned bucket too''',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 SET @has_key := (SELECT COUNT(*) FROM information_schema.statistics
                   WHERE table_schema = @db AND table_name = 'mezmur_submissions'
                     AND index_name = 'uq_mezmur_packet_class');
 SET @sql := IF(@has_key = 0,
     'ALTER TABLE `mezmur_submissions`
        ADD UNIQUE KEY `uq_mezmur_packet_class`
-           (`attendance_date`, `academic_year_id`, `class_id`, `is_unassigned`, `class_key_lock`)',
+           (`attendance_date`, `is_unassigned`, `packet_key_val`, `class_key_lock`)',
     'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+--     Why academic_year_id is not in the key: it is NULLABLE too, so listing
+--     it would re-introduce the same hole. The year boundary is enforced by
+--     class_key_lock (a class packet is incompatible with a NULL year and the
+--     writer always stamps one) and, more importantly, by the reader: every
+--     class packet lookup filters on the resolved academic year, so a packet
+--     from another year is never selected. If a future column change makes
+--     academic_year_id NOT NULL, add it here and drop the note.
 
 -- 2e. Lookup index for the inbox ("this class's packets, newest first").
 SET @has_key := (SELECT COUNT(*) FROM information_schema.statistics

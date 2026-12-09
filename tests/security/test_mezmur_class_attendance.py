@@ -496,5 +496,50 @@ class MySQLRuntimeSafety(unittest.TestCase):
 
 
 
+class NullableKeyHole(unittest.TestCase):
+    """A NULLable column in a unique key constrains nothing.
+
+    MySQL never compares NULLs, so a key containing a nullable column lets
+    every row with NULL there duplicate freely. Both keys in sql/109 must
+    therefore carry a generated, NON-NULL expression instead of the nullable
+    source column — the difference between a rule and a decoration.
+    """
+
+    def setUp(self):
+        self.sql = read(SQL / "109_mezmur_class_attendance.sql")
+
+    def key_columns(self, name):
+        body = self.sql.split(f"`{name}`")[1]
+        cols = body[body.index("("):body.index(")") + 1]
+        return [c.strip().strip("`") for c in cols.strip("()").split(",")]
+
+    def test_enrolment_key_uses_the_generated_lock(self):
+        cols = self.key_columns("uq_one_active_class_per_year")
+        self.assertEqual(cols, ["member_id", "academic_year_id", "active_lock"])
+        # active_lock is the generated column, so NULL is guaranteed only for
+        # closed rows — which is exactly the partiality MySQL lacks.
+        self.assertIn("IF(`status` = ''active'', 1, NULL)", self.sql)
+
+    def test_packet_key_contains_no_nullable_column(self):
+        cols = self.key_columns("uq_mezmur_packet_class")
+        self.assertNotIn("class_id", cols,
+                         "class_id is NULL for the Unassigned bucket — it would "
+                         "let duplicate Unassigned packets through")
+        self.assertNotIn("academic_year_id", cols,
+                         "academic_year_id is nullable — same hole")
+        self.assertIn("packet_key_val", cols)
+
+    def test_packet_key_val_is_non_null_for_the_bucket(self):
+        self.assertIn("GENERATED ALWAYS AS (IFNULL(`class_id`, 0)) STORED", self.sql)
+
+    def test_bucket_discriminator_is_in_the_key(self):
+        # class_id 0 and a real class id must not collide, and both must be
+        # distinguishable from a legacy packet (class_key_lock NULL).
+        cols = self.key_columns("uq_mezmur_packet_class")
+        self.assertIn("is_unassigned", cols)
+        self.assertIn("class_key_lock", cols)
+
+
+
 if __name__ == "__main__":
     unittest.main()
