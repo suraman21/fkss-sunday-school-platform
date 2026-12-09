@@ -24,8 +24,9 @@
 --   * ADDITIVE. No table or column is dropped. `mezmur_submissions.section`
 --     and `mezmur_attendance.attendance_date` are LEFT IN PLACE as the
 --     legacy trail; the new code simply stops writing them.
---   * Idempotent: every statement is guarded, so re-running is a no-op
---     (except the duplicate repair, which is naturally idempotent).
+--   * Idempotent: every statement is guarded, and the duplicate repair is
+--     a no-op on a clean database (nothing has rn > 1 to close). Re-running
+--     the file after a successful apply changes nothing.
 --   * The constraint is added ONLY after the repair has run, and only if
 --     the repair actually left zero duplicates. If anything is left over
 --     the file sets @one_class_ok = 0 and the unique key is skipped with a
@@ -64,26 +65,39 @@ SET @db := DATABASE();
 --     means "finished this class at year end", which would be a lie for a
 --     row that was a duplicate. 'transferred' is already a valid status and
 --     already excluded from every `status='active'` reader.
+--     MySQL cannot UPDATE a table it also reads through a subquery in the
+--     same statement (error 1093), so the surviving row is materialised
+--     into a temporary table FIRST. The tie-break is explicit: newest id
+--     wins, and (member_id, academic_year_id, id) is unique, so "which row
+--     survives" is never implementation-defined.
+DROP TEMPORARY TABLE IF EXISTS `tmp_109_keep`;
+CREATE TEMPORARY TABLE `tmp_109_keep` (
+    `member_id` INT UNSIGNED NOT NULL,
+    `academic_year_id` INT UNSIGNED NOT NULL,
+    `keep_id` INT UNSIGNED NOT NULL,
+    PRIMARY KEY (`member_id`, `academic_year_id`)
+) ENGINE=InnoDB;
+
+INSERT INTO `tmp_109_keep` (`member_id`, `academic_year_id`, `keep_id`)
+SELECT `member_id`, `academic_year_id`, MAX(`id`)
+  FROM `class_enrollments`
+ WHERE `status` = 'active'
+ GROUP BY `member_id`, `academic_year_id`;
+
 UPDATE `class_enrollments` ce
-  JOIN (
-        SELECT `id`
-          FROM (
-                SELECT `id`,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY `member_id`, `academic_year_id`
-                           ORDER BY `id` DESC
-                       ) AS rn
-                  FROM `class_enrollments`
-                 WHERE `status` = 'active'
-               ) ranked
-         WHERE ranked.rn > 1
-       ) dup ON dup.`id` = ce.`id`
+  JOIN `tmp_109_keep` k
+    ON k.`member_id` = ce.`member_id`
+   AND k.`academic_year_id` = ce.`academic_year_id`
+   AND k.`keep_id` <> ce.`id`
    SET ce.`status` = 'transferred',
        ce.`notes`  = CONCAT(
            IFNULL(ce.`notes`, ''),
            ' [Auto-repaired 109: duplicate active enrolment in the same academic year; kept the newest]'
        )
  WHERE ce.`status` = 'active';
+
+-- The repair is done with this snapshot; drop it so a re-run starts clean.
+DROP TEMPORARY TABLE IF EXISTS `tmp_109_keep`;
 
 -- 1c. ADD the partial unique index. MySQL has no partial indexes, so a
 --     generated column carries the partiality: it is 1 only while the row
@@ -176,10 +190,14 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 --     packets would collide with the class packet that replaces them.
 --     Same generated-column trick: the lock is 1 only for a genuinely
 --     class-keyed packet.
-SET @has := (SELECT COUNT(*) FROM information_schema.columns
+--     The guard below is on the KEY, not on the generated column: a server
+--     that already has `class_key_lock` but lost the key would otherwise
+--     skip the key for ever. The column itself is created first, guarded on
+--     the column.
+SET @col := (SELECT COUNT(*) FROM information_schema.columns
               WHERE table_schema = @db AND table_name = 'mezmur_submissions'
                 AND column_name = 'class_key_lock');
-SET @sql := IF(@has = 0,
+SET @sql := IF(@col = 0,
     'ALTER TABLE `mezmur_submissions`
        ADD COLUMN `class_key_lock` TINYINT
          GENERATED ALWAYS AS (

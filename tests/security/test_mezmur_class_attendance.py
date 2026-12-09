@@ -96,10 +96,16 @@ class MigrationContract(unittest.TestCase):
         self.assertIn("@dupes_left", self.sql)
 
     def test_repair_keeps_the_newest_enrolment(self):
-        """Owner decision (2026-12): the newest active row survives."""
-        self.assertIn("ROW_NUMBER() OVER", self.sql)
-        self.assertIn("PARTITION BY `member_id`, `academic_year_id`", self.sql)
-        self.assertIn("ORDER BY `id` DESC", self.sql)
+        """Owner decision (2026-12): the newest active row survives.
+
+        Was ROW_NUMBER() OVER (… ORDER BY id DESC); now MAX(id) per
+        (member, year) materialised into a temp table, because the same
+        window expression inside the UPDATE tripped MySQL error 1093.
+        The guarantee is identical: highest id survives.
+        """
+        self.assertIn("MAX(`id`)", self.sql)
+        self.assertIn("GROUP BY `member_id`, `academic_year_id`", self.sql)
+        self.assertIn("k.`keep_id` <> ce.`id`", self.sql)
 
     def test_repair_uses_transferred_not_completed(self):
         """'completed' means finished-at-year-end; a duplicate is not that."""
@@ -437,6 +443,56 @@ class WebConsoleContract(unittest.TestCase):
         # Read-only console: taking attendance stays in the mobile app.
         self.assertNotIn("action=class_save_sheet", self.js)
         self.assertNotIn("Mezmur.setMark(", self.js)
+
+
+
+class MySQLRuntimeSafety(unittest.TestCase):
+    """Migrations that only fail on a real server are the worst kind.
+
+    Nothing in this repo can execute MySQL, so the two errors that a
+    syntax check cannot catch are pinned as text instead.
+    """
+
+    def setUp(self):
+        self.sql = read(SQL / "109_mezmur_class_attendance.sql")
+
+    def test_repair_cannot_hit_error_1093(self):
+        # MySQL refuses "UPDATE t ... WHERE x IN (SELECT ... FROM t)".
+        repair = self.sql.split("PART 1 —")[1].split("PART 2 —")[0]
+        update = repair.split("UPDATE `class_enrollments` ce")[1].split(";")[0]
+        self.assertNotIn("FROM `class_enrollments`", update,
+                         "self-referencing subquery in the repair UPDATE (error 1093)")
+        # and the surviving row is materialised, with an explicit tie-break
+        self.assertIn("CREATE TEMPORARY TABLE `tmp_109_keep`", repair)
+        self.assertIn("MAX(`id`)", repair)
+
+    def test_repair_survivor_is_deterministic(self):
+        self.assertIn("PRIMARY KEY (`member_id`, `academic_year_id`)", self.sql)
+        self.assertIn("k.`keep_id` <> ce.`id`", self.sql)
+
+    def test_temp_table_is_dropped_before_and_after(self):
+        repair = self.sql.split("PART 1 —")[1].split("PART 2 —")[0]
+        self.assertEqual(repair.count("DROP TEMPORARY TABLE IF EXISTS `tmp_109_keep`"), 2,
+                         "a re-run must start clean and finish clean")
+
+    def test_key_guard_does_not_read_an_uncreated_column(self):
+        # The class_key_lock guard must check the COLUMN's existence against
+        # the column it creates — not against a key that depends on it.
+        part = self.sql.split("2d.")[1].split("2e.")[0]
+        self.assertIn("@col :=", part)
+        self.assertNotIn("column_name = 'class_key_lock');\nSET @sql := IF(@has = 0", part)
+
+    def test_no_column_is_referenced_before_it_is_created(self):
+        order = [
+            ("2a.", "class_id"),
+            ("2b.", "is_unassigned"),
+            ("2c.", "academic_year_id"),
+        ]
+        for marker, column in order:
+            self.assertIn(column, self.sql.split(marker)[1].split(";")[0], marker)
+        # class_key_lock is generated FROM class_id/is_unassigned, so it must
+        # come after both.
+        self.assertLess(self.sql.index("`is_unassigned`"), self.sql.index("class_key_lock"))
 
 
 
