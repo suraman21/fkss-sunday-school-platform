@@ -839,8 +839,8 @@ jobs:
       - name: DIAGNOSTIC release-script failures
         if: failure()
         run: |
-          for L in $(grep -n "The test description was:" /tmp/release.log | cut -d: -f1 | head -4); do
-            sed -n "$((L-34)),$((L))p" /tmp/release.log | grep -vE "^\s*$|^#|elided" | cut -c1-200
+          for L in $(grep -n "The test description was:" /tmp/release.log | cut -d: -f1 | head -3); do
+            sed -n "$((L-2)),$((L+16))p" /tmp/release.log | cut -c1-220
             echo "-----"
           done | sed 's/^/::error::DIAG /'
 
