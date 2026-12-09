@@ -839,10 +839,7 @@ jobs:
       - name: DIAGNOSTIC release-script failures
         if: failure()
         run: |
-          for L in $(grep -n "The test description was:" /tmp/release.log | cut -d: -f1 | head -3); do
-            sed -n "$((L-2)),$((L+16))p" /tmp/release.log | cut -c1-220
-            echo "-----"
-          done | sed 's/^/::error::DIAG /'
+          grep -nE "TestFailure|Expected:|Actual:|Which:|EXCEPTION CAUGHT|The following" -A3 /tmp/release.log | cut -c1-240 | head -60 | sed 's/^/::error::DIAG /'
 
       - name: Verify actual release-set identity and PHP architecture publication guards
         run: |
