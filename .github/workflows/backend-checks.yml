@@ -484,7 +484,13 @@ jobs:
         run: git diff --exit-code -- pubspec.yaml pubspec.lock
 
       - name: Run the existing test suite
-        run: flutter test --reporter expanded
+        run: flutter test --reporter expanded 2>&1 | tee flutter-test.log
+
+      - name: DIAGNOSTIC surface failures as annotations
+        if: failure()
+        run: |
+          echo "exit=${PIPESTATUS[0]}"
+          tail -n 40 flutter-test.log | sed 's/^/::error::DIAG /'
 
   acm-contracts:
     # S2. The ACM package (acm/src, SSMS\Acm) proves its PSR-4 mapping
