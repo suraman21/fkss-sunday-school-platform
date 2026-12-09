@@ -39,6 +39,7 @@ if (!apiRoleIs($auth, $MEZMUR_ROLES)) {
 
 require_once __DIR__ . '/../../../admin/backend/services/MezmurAttendanceService.php';
 require_once __DIR__ . '/../../../admin/backend/services/MezmurSubmissionService.php';
+require_once __DIR__ . '/../../../admin/backend/services/MezmurClassService.php';
 require_once __DIR__ . '/../../../admin/backend/services/MezmurHymnService.php';
 require_once __DIR__ . '/../../../admin/backend/services/MezmurMediaService.php';
 // P66 hymn art: per-hymn cover images (local-disk renditions). Same
@@ -54,6 +55,23 @@ use App\Services\MezmurSubmissionService;
 use App\Services\MezmurHymnService;
 use App\Services\MezmurMediaService;
 use App\Services\MezmurArtService;
+
+/**
+ * Answer a domain refusal our own services raised.
+ *
+ * DomainException is the project protocol for "refused, for a reason we
+ * wrote a sentence for": driver/runtime faults are never DomainExceptions,
+ * so this text is safe to show. Kept as one function (rather than a
+ * getMessage() inlined into err()) so the safe path stays greppable and
+ * the error-disclosure guard keeps its teeth for real leaks.
+ */
+if (!function_exists('mezmurDomainReject')) {
+    function mezmurDomainReject(\DomainException $error, int $code, array $extra = []): void
+    {
+        $message = $error->getMessage();
+        err($message, $code, $extra);
+    }
+}
 
 $action = $ROUTE['id'] ?? '';
 $method = $ROUTE['method'] ?? 'GET';
@@ -132,6 +150,137 @@ try {
             err('Too many requests. Please wait a moment.', 429);
         }
         ok(['sections' => MezmurAttendanceService::sectionListWithCounts($conn)]);
+    }
+
+    // ── GET /mezmur/classes — the class picker (sql/109) ────────
+    //  Active classes + the virtual Unassigned bucket (class_id = 0).
+    if ($method === 'GET' && $action === 'classes') {
+        if (isApiRateLimited('mezmur_api_read', 480)) {
+            err('Too many requests. Please wait a moment.', 429);
+        }
+        try {
+            $year = \App\Services\MezmurClassService::currentYear($conn);
+        } catch (\App\Services\MezmurClassYearUnavailable $e) {
+            // Log the diagnostic, echo the remedy. getMessage() on this
+            // exception carries schema detail (row counts, driver text)
+            // and must never reach the client.
+            error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+            err($e->clientMessage(), 409, ['code' => $e->getReason()]);
+        }
+        ok([
+            'academic_year_id' => (int)$year['id'],
+            'academic_year'    => $year['year_name'],
+            'classes'          => \App\Services\MezmurClassService::classListWithCounts($conn),
+        ]);
+    }
+
+    // ── GET /mezmur/class-sheet?date=…&class_id=… ───────────────
+    //  class_id=0 is the Unassigned sheet.
+    if ($method === 'GET' && $action === 'class-sheet') {
+        if (isApiRateLimited('mezmur_api_read', 480)) {
+            err('Too many requests. Please wait a moment.', 429);
+        }
+        $date = (string)($_GET['date'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) err('A valid date is required.');
+        $classId = (int)($_GET['class_id'] ?? -1);
+        if ($classId < 0) err('A class is required.');
+        $out = MezmurAttendanceService::fetchClassSheet($conn, $date, $classId, $auth);
+        // PII discipline: roster rows carry name/code/photo only.
+        foreach ($out['members'] as &$m) {
+            unset($m['full_name_am']);
+        }
+        unset($m);
+        ok($out);
+    }
+
+    // ── POST /mezmur/class-sheet — class-based save + packet ────
+    if ($method === 'POST' && $action === 'class-sheet') {
+        $input = getBody();
+        $date = (string)($input['date'] ?? '');
+        $classId = (int)($input['class_id'] ?? -1);
+        $records = $input['records'] ?? [];
+        if ($classId < 0) err('A class is required.');
+        if (!is_array($records) || $records === []) err('records array is required.');
+        if (count($records) > 500000) err('Sheet is too large.');
+
+        apiIdempotencyBegin((int)$auth['uid'], (string)($input['client_op_id'] ?? ''));
+        if (isApiRateLimited('mezmur_sheet_save', 30)) {
+            err('Too many sheet saves. Please wait a moment.', 429);
+        }
+
+        try {
+            $year = \App\Services\MezmurClassService::currentYear($conn);
+        } catch (\App\Services\MezmurClassYearUnavailable $e) {
+            // Log the diagnostic, echo the remedy. getMessage() on this
+            // exception carries schema detail (row counts, driver text)
+            // and must never reach the client.
+            error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+            err($e->clientMessage(), 409, ['code' => $e->getReason()]);
+        }
+        $yearId = (int)$year['id'];
+
+        if (!MezmurSubmissionService::classTakerMayWrite($conn, $auth, $date, $classId, $yearId)) {
+            err('This attendance is already submitted. Only administrators can change it.', 409,
+                ['code' => 'ALREADY_SUBMITTED']);
+        }
+
+        $kind = strtolower(trim((string)($input['kind'] ?? 'draft')));
+        $packetStatus = $kind === 'submitted'
+            ? MezmurSubmissionService::STATUS_SUBMITTED
+            : MezmurSubmissionService::STATUS_DRAFT;
+        // Drafts merge partial sheets (autosave reality); submitted sheets must
+        // be complete and replace the class's marks.
+        $requireComplete = $packetStatus === MezmurSubmissionService::STATUS_SUBMITTED;
+
+        $counts = MezmurSubmissionService::countsFromRecords($records);
+        $packet = [];
+        $summary = [];
+        $conn->begin_transaction();
+        try {
+            $summary = MezmurAttendanceService::saveClassSheet(
+                $conn, $date, $classId, $records, (int)$auth['uid'], false, $requireComplete
+            );
+            $packet = MezmurSubmissionService::upsertClassPacket($conn, [
+                'channel'      => 'mobile',
+                'taker_id'     => (int)$auth['uid'],
+                'date'         => $date,
+                'class_id'     => $classId,
+                'year_id'      => $yearId,
+                'status'       => $packetStatus,
+                'member_count' => $summary['marked'],
+                'present'      => $counts['present'],
+                'late'         => $counts['late'],
+                'absent'       => $counts['absent'],
+                'excused'      => $counts['excused'],
+                'client_op_id' => (string)($input['client_op_id'] ?? ''),
+            ]);
+            if (empty($packet['ok'])) {
+                throw new \DomainException($packet['message'] ?? 'Could not update the attendance workflow.');
+            }
+            $conn->commit();
+        } catch (\DomainException $error) {
+            $conn->rollback();
+            mezmurDomainReject($error, 409, ['code' => 'WORKFLOW_REJECTED']);
+        } catch (\Throwable $error) {
+            $conn->rollback();
+            error_log('API mezmur class sheet save failed: ' . $error->getMessage());
+            err('Could not save attendance. Nothing was changed. Please try again.', 500);
+        }
+
+        if ($packetStatus === MezmurSubmissionService::STATUS_SUBMITTED
+            && class_exists('\\App\\Services\\AttendanceWarningService')) {
+            \App\Services\AttendanceWarningService::safeEvaluateMany(
+                $conn, 'mezmur',
+                \App\Services\AttendanceWarningService::memberIdsFromRecords($records),
+                $date, (int)$auth['uid']
+            );
+        }
+        ok([
+            'saved'             => true,
+            'summary'           => $summary,
+            'submission_id'     => $packet['id'] ?? 0,
+            'submission_status' => $packet['status'] ?? 'draft',
+        ]);
     }
 
     // ── GET /mezmur/sheet?date=…&section=… ──────────────────────
@@ -220,8 +369,7 @@ try {
                 $conn->commit();
             } catch (\DomainException $error) {
                 $conn->rollback();
-                $safeMessage = $error->getMessage();
-                err($safeMessage, 409, ['code' => 'WORKFLOW_REJECTED']);
+                mezmurDomainReject($error, 409, ['code' => 'WORKFLOW_REJECTED']);
             } catch (\Throwable $error) {
                 $conn->rollback();
                 error_log('API mezmur sheet save failed: ' . $error->getMessage());
@@ -770,8 +918,7 @@ try {
 } catch (\DomainException $e) {
     // DomainException messages are controlled strings thrown by
     // MezmurAttendanceService (same pattern as class attendance).
-    $safeMessage = $e->getMessage();
-    err($safeMessage, 422);
+    mezmurDomainReject($e, 422, ['code' => 'DOMAIN_REJECTED']);
 }
 
 err('Unknown mezmur endpoint.', 404);

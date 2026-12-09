@@ -2109,8 +2109,13 @@ class MezmurAuditHardeningTests(unittest.TestCase):
     def test_packet_lifecycle_is_audited(self):
         self.assertIn("packet_upsert", self.sub_service)
         self.assertIn("auditPacket", self.sub_service)
-        # both write paths (update + insert) record the trail
-        self.assertEqual(self.sub_service.count("self::auditPacket("), 2)
+        # both write paths (update + insert) record the trail — for BOTH
+        # packet kinds: the legacy section-keyed pairs and, since sql/109,
+        # the class-keyed pairs in upsertClassPacket(). Two calls each.
+        self.assertEqual(self.sub_service.count("self::auditPacket("), 4)
+        for fn in ("function upsert(", "function upsertClassPacket("):
+            body = self.sub_service.split(fn)[1].split("\n    }\n")[0]
+            self.assertEqual(body.count("self::auditPacket("), 2, fn)
 
     # ── least privilege: lock override is an admin power ──────
     def test_write_override_is_admin_only(self):
@@ -2296,9 +2301,10 @@ class MezmurOfflineHymnTests(unittest.TestCase):
             self.route.count("apiRoleIs($auth, $MEZMUR_LIBRARY_WRITE_ROLES)"),
             len(self.WRITE_ACTIONS),
         )
-        # Idempotency keys: the 12 offline-replayable writes (library,
-        # taxonomy, media, lyrics, sheet, submission review).
-        self.assertEqual(self.route.count("apiIdempotencyBegin("), 12)
+        # Idempotency keys: the 13 offline-replayable writes (library,
+        # taxonomy, media, lyrics, sheet, submission review, and — since
+        # sql/109 — the class-keyed class-sheet save).
+        self.assertEqual(self.route.count("apiIdempotencyBegin("), 13)
         self.assertGreaterEqual(self.route.count("isApiRateLimited('mezmur_hymn_write'"), 4)
         # the three media writes get their own bucket
         self.assertEqual(self.route.count("isApiRateLimited('mezmur_audio_write'"), 3)
