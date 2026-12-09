@@ -511,7 +511,9 @@ void main() {
       (t) async {
     api.classesRefused = true;
     await open(t);
-    expect(find.textContaining('no academic year'), findsOneWidget);
+    // Case-insensitive: the server's sentence starts with "No academic year".
+    expect(find.textContaining(RegExp('no academic year', caseSensitive: false)),
+        findsOneWidget);
     // The remedy sentence is the server's; the picker must not appear at all,
     // because an empty picker reads as "this school has no classes".
     expect(find.byType(DropdownButtonFormField<int>), findsNothing);
