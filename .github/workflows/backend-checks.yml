@@ -836,7 +836,7 @@ jobs:
 
       - name: DIAGNOSTIC release-script failures
         if: failure()
-        run: grep -nE "\[E\]" -A6 /tmp/release.log | cut -c1-400 | head -45 | sed 's/^/::error::DIAG /'
+        run: grep -n "Test failed" -B10 -A2 /tmp/release.log | cut -c1-1000 | head -60 | sed 's/^/::error::DIAG /'
 
       - name: Verify actual release-set identity and PHP architecture publication guards
         run: |
