@@ -1746,11 +1746,50 @@ this change. The console can *see* them; the app cannot yet mark them.
 3. **Do not add a second active enrolment to move a member.** Use promotion or
    transfer. The unique key will now refuse the insert, and that refusal is the point.
 
-### 18.6 Open item
+### 18.6 The mobile taker screen (done)
 
-The mobile taker screen (`Mobile/wbws_flutter_app/lib/`): 1269 lines, section-keyed in
-its state, its API calls (`getMezmurSheet(date, section:)`) and its offline outbox
-(`saveMezmurLocal(date, section, …)`; the outbox business key is `['date','section']`
-in `local_schema_v34.dart`). It cannot be converted without also converting the outbox
-key, which is the F8 data-loss surface — a change that must be compiled and exercised
-on a device, not reasoned about from a source tree.
+`Mobile/wbws_flutter_app/lib/screens/mezmur/mezmur_attendance.dart` is class-keyed:
+`_classes` / `_selectedClassId` (an `int`, where **0 is the Unassigned bucket**), a
+`DropdownButtonFormField<int>` picker, and `getMezmurClassSheet` / `saveMezmurClassSheet`
+on the wire. `_classLabel` renders `Name · members`, and for the bucket it renders the
+bucket rather than a dash. A deep link may name a class id or a legacy section name; the
+latter resolves to that section's first class.
+
+**The outbox key was not migrated, deliberately.** `pending_mezmur`'s business key is
+`(date, section)` and it is the F8 data-loss surface: changing it would strand every
+packet queued by an older app. Instead a class sheet rides the same column under an
+opaque bucket, `class:<id>`:
+
+| Concern | Legacy (section) | Class (sql/109) |
+| --- | --- | --- |
+| Outbox bucket | `A`, `B`, … (bare) | `class:12`, `class:0` |
+| Sheet cache | `cached_mezmur_sheet` key `(date, 'A')` | key `(date, 'class:12')` |
+| Picker cache | `cached_mezmur_sections` row **1** | row **2**, payload `{year, items}` |
+| Drain target | `saveMezmurSheet(section:)` | `saveMezmurClassSheet(date, classId)` |
+
+`sync_service.dart` parses the prefix in exactly one place (`_mezmurClassIdFromBucket`)
+and routes on it, so a phone that updated mid-day drains **both** shapes. No migration,
+no data loss, and `localDatabaseSchemaVersion` stays 43 — the `section` column is TEXT
+and is used as an opaque key, which is why no schema change is needed.
+
+Two cache-shape faults were found during this work and are fixed:
+
+* `cached_mezmur_sections` was created with `CHECK (id = 1)`, so the class picker's row 2
+  could never be inserted — and the cache path swallows the exception, so the symptom
+  would have been "the class picker is empty when offline", exactly when a cached picker
+  is the only one there is. Both definitions now allow `id IN (1, 2)`, and
+  `_relaxMezmurPickerCheck` rebuilds the table once on open for devices that already
+  carry the old shape (SQLite cannot drop a CHECK with ALTER).
+* The `oldVersion < 10` branch SELECTed `section` from a v9 `cached_mezmur_sheet` that
+  may not have the column, aborting the migration and stranding an unreadable cache. The
+  shape is now probed first; an unknown shape is dropped, which is safe for a read cache.
+
+**Rollback.** Revert the app; nothing server-side is orphaned. Packets already queued
+under `class:<id>` stay readable by the current build but not by an older one, so a
+rollback should be paired with letting the outbox drain (Sync Center shows the count).
+Sheets already submitted remain valid class records — `saveSectionSheet` is untouched,
+so older clients keep working against the same server.
+
+**Known approximation, restated.** `class_enrollments` holds current state only, so the
+history view maps *reading*, not marks: a past sheet opened in "Section history (legacy)"
+shows the section it was taken under, and no mark is rewritten.
