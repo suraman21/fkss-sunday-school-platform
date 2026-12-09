@@ -746,9 +746,8 @@ jobs:
       - name: DIAGNOSTIC surface APK build failures as annotations
         if: failure()
         run: |
-          L=$(grep -n "Test failed" /tmp/apk-build.log | head -1 | cut -d: -f1)
-          echo "first failure at line $L of $(wc -l < /tmp/apk-build.log)"
-          sed -n "$((L-80)),$((L+2))p" /tmp/apk-build.log | grep -vE "^\s*$|^#|elided|asynchronous" | cut -c1-260 | sed 's/^/::error::DIAG /'
+          grep -nE "The test description was:" -A2 /tmp/apk-build.log | cut -c1-220 | sed 's/^/::error::DIAG /'
+          grep -nE "^Expected:|^  Actual:|^   Which:|^  Which:" -A1 /tmp/apk-build.log | cut -c1-300 | head -40 | sed 's/^/::error::DIAG /'
 
       - name: Confirm the wrapper was injected rather than committed
         run: |

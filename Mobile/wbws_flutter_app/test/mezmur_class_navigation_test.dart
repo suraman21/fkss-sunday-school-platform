@@ -60,20 +60,25 @@ class TestApi implements ApiService {
 
   ApiResponse classSheet(int classId) {
     final label = classId == classA ? 'A' : (classId == classB ? 'B' : 'U');
+    final isUnassigned = classId == unassigned;
     return ApiResponse(success: true, data: {
       'date': date,
       'class_id': classId,
-      'class_name': 'Class $label',
-      'is_unassigned': classId == unassigned,
-      'members': [
-        {
-          'id': classId == classA ? 1 : 2,
-          'student_name': 'Member $label',
-          'father_name': 'Test',
-          'member_code': 'M-$label',
-          'mark': 'absent'
-        }
-      ],
+      'class_name': isUnassigned ? 'Unassigned' : 'Class $label',
+      'is_unassigned': isUnassigned,
+      // A bucket with nobody in it is the NORMAL state of Unassigned, and
+      // the reason the screen has to say so instead of showing a blank list.
+      'members': isUnassigned
+          ? <Map<String, dynamic>>[]
+          : [
+              {
+                'id': classId == classA ? 1 : 2,
+                'student_name': 'Member $label',
+                'father_name': 'Test',
+                'member_code': 'M-$label',
+                'mark': 'absent'
+              }
+            ],
       'submission_status': statuses['$classId'] ?? '',
       'locked': const {'submitted', 'approved', 'rejected'}
           .contains(statuses['$classId']),
