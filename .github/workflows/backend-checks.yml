@@ -739,7 +739,13 @@ jobs:
         # Retain debug compilation and receiver checks below. The additional
         # release-mode artifact gate separately exercises R8/native packaging;
         # CI has no owner keystore and does not publish either APK.
-        run: flutter build apk --debug
+        run: |
+          set -o pipefail
+          flutter build apk --debug 2>&1 | tee /tmp/apk-build.log
+
+      - name: DIAGNOSTIC surface APK build failures as annotations
+        if: failure()
+        run: tail -n 45 /tmp/apk-build.log | sed 's/^/::error::DIAG /'
 
       - name: Confirm the wrapper was injected rather than committed
         run: |
