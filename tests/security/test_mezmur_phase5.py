@@ -233,9 +233,14 @@ class MezmurPhase5Tests(unittest.TestCase):
     def test_web_attendance_is_readonly_review_console(self):
         # The department INSPECTS and REVIEWS; taking attendance lives
         # exclusively in the mobile app (product decision 2026-08-28).
+        # sql/109: the axis is a CLASS picker (mzViewClass); the section
+        # picker survives ONLY as legacy history, because section-era
+        # packets hold no class id and cannot be re-derived.
         for token in [
-            "action=sections",
-            "mzViewSection",
+            "action=classes",
+            "mzViewClass",
+            "mzViewLegacySection",
+            "viewLegacySheet",
             "viewSheet",
             "quickReview",
             "mzRvDecision",
@@ -279,7 +284,10 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertIn("Read-only — sheets are recorded and submitted from the mobile app.", self.shell)
         self.assertIn("Review Queue", self.shell)
         self.assertNotIn("Take Attendance", self.shell)
-        self.assertIn('id="mzViewSection"', self.shell)
+        self.assertIn('id="mzViewClass"', self.shell)
+        self.assertIn('id="mzViewLegacySection"', self.shell)
+        # the legacy picker is labelled as history, not as a live axis
+        self.assertIn("Section history (legacy)", self.shell)
 
     def test_program_types_removed_from_web_ui(self):
         self.assertNotIn("mzAttProgram", self.shell)
@@ -306,10 +314,12 @@ class MezmurPhase5Tests(unittest.TestCase):
 
     # ── mobile v2: teacher clone ──────────────────────────────
     def test_mobile_screen_teacher_clone(self):
+        # sql/109: the axis is a CLASS. The old section calls must be gone from
+        # the taker screen, not merely unused beside the new ones.
         for token in [
-            "_loadSections()",
-            "getMezmurSections()",
-            "cacheMezmurSections(",
+            "_loadClasses()",
+            "getMezmurClasses()",
+            "cacheMezmurClasses(",
             "'present',\n    'absent',\n    'late',\n    'excused',",
             "_statusBtn('E', 'excused'",
             "_editNote(",
@@ -340,11 +350,23 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertNotIn("_program", self.analytics)
         self.assertNotIn("program_type", self.analytics)
 
-    def test_mobile_outbox_is_section_scoped(self):
-        self.assertIn("saveMezmurLocal(_selectedDate, section, _records()", self.screen)
-        self.assertIn("getPendingMezmurRecords(date, section)", self.screen)
-        self.assertIn("cacheMezmurSheet(_selectedDate, section", self.screen)
-        self.assertIn("getMezmurSheet(date, section: section)", self.screen)
+    def test_mobile_outbox_is_class_scoped(self):
+        # The durable outbox still keys on (date, section) — that column is the
+        # business key and changing it is the F8 data-loss surface. A class
+        # sheet rides it with an opaque `class:<id>` bucket instead, so the
+        # screen must call the class-scoped helpers and never the raw ones.
+        self.assertIn("saveMezmurClassLocal(_selectedDate, classId", self.screen)
+        self.assertIn("getPendingMezmurClassRecords(date, classId)", self.screen)
+        self.assertIn("cacheMezmurClassSheet(_selectedDate, classId", self.screen)
+        self.assertIn("getMezmurClassSheet(date, classId)", self.screen)
+        for legacy in [
+            "getMezmurSections(",
+            "cacheMezmurSections(",
+            "getCachedMezmurSections(",
+            "saveMezmurLocal(",
+            "getMezmurSheet(",
+        ]:
+            self.assertNotIn(legacy, self.screen, legacy + " still in the taker screen")
 
     # ── php -l (when a PHP CLI is available) ──────────────────
     def test_php_lint_new_backend_files(self):
@@ -1798,7 +1820,10 @@ class MezmurDeploymentResilienceTests(unittest.TestCase):
         # the outdated-server hint now lives only in the error path,
         # and the warning banner family is still used for returns/lock.
         self.assertNotIn("_staleServer", self.screen)
-        self.assertIn("sql/024_mezmur_submissions.sql", self.screen)
+        # sql/109 added a migration the taker screen now depends on, so the
+        # outdated-server hint must name it (the old 024 alone would send an
+        # admin after the wrong fix).
+        self.assertIn("sql/109_mezmur_class_attendance.sql", self.screen)
         self.assertIn("StatusBanner.warning", self.screen)
 
     # ── 3. bounded POSTs (no more Saving… forever) ──────────────
@@ -2109,8 +2134,13 @@ class MezmurAuditHardeningTests(unittest.TestCase):
     def test_packet_lifecycle_is_audited(self):
         self.assertIn("packet_upsert", self.sub_service)
         self.assertIn("auditPacket", self.sub_service)
-        # both write paths (update + insert) record the trail
-        self.assertEqual(self.sub_service.count("self::auditPacket("), 2)
+        # both write paths (update + insert) record the trail — for BOTH
+        # packet kinds: the legacy section-keyed pairs and, since sql/109,
+        # the class-keyed pairs in upsertClassPacket(). Two calls each.
+        self.assertEqual(self.sub_service.count("self::auditPacket("), 4)
+        for fn in ("function upsert(", "function upsertClassPacket("):
+            body = self.sub_service.split(fn)[1].split("\n    }\n")[0]
+            self.assertEqual(body.count("self::auditPacket("), 2, fn)
 
     # ── least privilege: lock override is an admin power ──────
     def test_write_override_is_admin_only(self):
@@ -2296,9 +2326,10 @@ class MezmurOfflineHymnTests(unittest.TestCase):
             self.route.count("apiRoleIs($auth, $MEZMUR_LIBRARY_WRITE_ROLES)"),
             len(self.WRITE_ACTIONS),
         )
-        # Idempotency keys: the 12 offline-replayable writes (library,
-        # taxonomy, media, lyrics, sheet, submission review).
-        self.assertEqual(self.route.count("apiIdempotencyBegin("), 12)
+        # Idempotency keys: the 13 offline-replayable writes (library,
+        # taxonomy, media, lyrics, sheet, submission review, and — since
+        # sql/109 — the class-keyed class-sheet save).
+        self.assertEqual(self.route.count("apiIdempotencyBegin("), 13)
         self.assertGreaterEqual(self.route.count("isApiRateLimited('mezmur_hymn_write'"), 4)
         # the three media writes get their own bucket
         self.assertEqual(self.route.count("isApiRateLimited('mezmur_audio_write'"), 3)

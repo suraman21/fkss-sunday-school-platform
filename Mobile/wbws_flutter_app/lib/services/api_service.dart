@@ -1696,6 +1696,40 @@ class ApiService {
   /// Active sections with member counts (for the [Section ▾] picker).
   Future<ApiResponse> getMezmurSections() => get('/mezmur/sections');
 
+  // ── class-based attendance (sql/109) ────────────────────────
+  // Mezmur attendance moved from age-bucket sections to classes. The
+  // Unassigned bucket is class_id = 0, so it travels through the same calls
+  // as a real class and needs no special case on the client.
+
+  /// Active classes with roster counts, plus the Unassigned bucket.
+  Future<ApiResponse> getMezmurClasses() => get('/mezmur/classes');
+
+  Future<ApiResponse> getMezmurClassSheet(String date, int classId) {
+    return get('/mezmur/class-sheet',
+        params: {'date': date, 'class_id': '$classId'});
+  }
+
+  /// Class-scoped save (teacher clone). [kind] = 'draft' | 'submitted'.
+  Future<ApiResponse> saveMezmurClassSheet(
+      String date, int classId, List<Map<String, dynamic>> records,
+      {String kind = 'draft',
+      String? clientOpId,
+      String? attemptUid,
+      int? attemptNumber,
+      String? executionSource}) {
+    return post('/mezmur/class-sheet',
+        body: {
+          'date': date,
+          'class_id': classId,
+          'records': records,
+          'kind': kind,
+        },
+        idempotencyKey: clientOpId,
+        attemptUid: attemptUid,
+        attemptNumber: attemptNumber,
+        executionSource: executionSource);
+  }
+
   // ── HR department attendance — RETIRED (2026-10-07) ──
   // HR no longer takes attendance (reports live on the web dashboard);
   // the server answers 410 HR_ATTENDANCE_RETIRED to writes. The read

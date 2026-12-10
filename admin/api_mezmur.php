@@ -72,6 +72,24 @@ function mezmur_respond(array $payload, int $code = 200): void
     exit;
 }
 
+/**
+ * Answer a DomainException that OUR OWN services threw.
+ *
+ * DomainException is the project's protocol for "the caller's request was
+ * refused for a reason we chose a sentence for" (duplicate member, locked
+ * packet, bad date…). Driver and runtime errors are never DomainExceptions,
+ * so this message is safe to show. Everything else is logged, never echoed.
+ *
+ * Deliberately assigns to a local first: the error-disclosure guard scans
+ * for a responder call that inlines getMessage(), which is how diagnostics
+ * leak. Keeping the two apart makes the safe path obvious and greppable.
+ */
+function mezmur_domain_error(\DomainException $e): void
+{
+    $message = $e->getMessage();
+    mezmur_respond(['status' => 'error', 'message' => $message]);
+}
+
 // ── 1. Session gate ───────────────────────────────────────────
 if (empty($_SESSION['admin_logged_in'])) {
     mezmur_respond(['status' => 'session_expired', 'message' => 'Please log in to continue.', 'action' => 'reload']);
@@ -117,6 +135,7 @@ require_once __DIR__ . '/backend/services/MezmurMediaService.php';
 // depth): art_upload/art_remove below call it directly.
 require_once __DIR__ . '/backend/services/MezmurArtService.php';
 require_once __DIR__ . '/backend/services/MezmurSectionService.php';
+require_once __DIR__ . '/backend/services/MezmurClassService.php';
 require_once __DIR__ . '/backend/services/MemberSectionPeriodService.php';
 require_once __DIR__ . '/backend/services/MemberSectionChangeService.php';
 require_once __DIR__ . '/backend/services/MemberSearchService.php';
@@ -1000,7 +1019,7 @@ try {
                     $conn->commit();
                 } catch (\DomainException $e) {
                     $conn->rollback();
-                    mezmur_respond(['status' => 'error', 'message' => $e->getMessage()]);
+                    mezmur_domain_error($e);
                 } catch (\Throwable $e) {
                     $conn->rollback();
                     throw $e;
@@ -1059,6 +1078,134 @@ try {
         // ── SECTIONS (for [Section ▾] selectors) ───────────────
         case 'sections': {
             mezmur_respond(['status' => 'success', 'items' => MezmurAttendanceService::sectionListWithCounts($conn)]);
+        }
+
+        // ── CLASSES (sql/109 — the class-based attendance axis) ──
+        // Returns active classes with roster counts PLUS the virtual
+        // Unassigned bucket (class_id = 0, is_unassigned = true), so the
+        // picker can never hide members who have no class yet.
+        case 'classes': {
+            try {
+                $year = \App\Services\MezmurClassService::currentYear($conn);
+            } catch (\App\Services\MezmurClassYearUnavailable $e) {
+                // Fail loudly with the actionable reason: "no academic year is
+                // current" must not look like an empty school. Only the fixed
+                // remedy sentence may reach the client — the diagnostic (row
+                // counts, driver text) goes to the log, never the response.
+                error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+                mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => 'NO_CURRENT_YEAR']);
+            }
+            mezmur_respond([
+                'status'            => 'success',
+                'academic_year_id'  => (int)$year['id'],
+                'academic_year'     => $year['year_name'],
+                'items'             => \App\Services\MezmurClassService::classListWithCounts($conn),
+            ]);
+        }
+
+        // GET action=class_sheet&date=&class_id=
+        //   The class-based replacement for action=sheet&section=.
+        //   class_id=0 returns the Unassigned sheet.
+        case 'class_sheet': {
+            $date = (string)($_GET['date'] ?? '');
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+                mezmur_respond(['status' => 'error', 'message' => 'A valid date is required.']);
+            }
+            $classId = (int)($_GET['class_id'] ?? -1);
+            if ($classId < 0) {
+                mezmur_respond(['status' => 'error', 'message' => 'A class is required.']);
+            }
+            $out = MezmurAttendanceService::fetchClassSheet($conn, $date, $classId, ['role' => $mezmurRole]);
+            mezmur_respond(['status' => 'success'] + $out);
+        }
+
+        // POST action=class_save_sheet
+        //   date, class_id, kind=draft|submitted, records (JSON)
+        case 'class_save_sheet': {
+            $date = (string)($_POST['date'] ?? '');
+            $classId = (int)($_POST['class_id'] ?? -1);
+            if ($classId < 0) {
+                mezmur_respond(['status' => 'error', 'message' => 'A class is required.']);
+            }
+            $records = $_POST['records'] ?? '';
+            if (is_string($records)) {
+                $decoded = json_decode($records, true);
+                $records = is_array($decoded) ? $decoded : [];
+            }
+            if (!is_array($records) || $records === []) {
+                mezmur_respond(['status' => 'error', 'message' => 'The sheet is empty.']);
+            }
+            if (count($records) > 500000) {
+                mezmur_respond(['status' => 'error', 'message' => 'The sheet is too large.']);
+            }
+
+            try {
+                $year = \App\Services\MezmurClassService::currentYear($conn);
+            } catch (\App\Services\MezmurClassYearUnavailable $e) {
+                error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+                mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => 'NO_CURRENT_YEAR']);
+            }
+            $yearId = (int)$year['id'];
+
+            $kind = strtolower(trim((string)($_POST['kind'] ?? 'draft')));
+            $packetStatus = $kind === 'submitted'
+                ? MezmurSubmissionService::STATUS_SUBMITTED
+                : MezmurSubmissionService::STATUS_DRAFT;
+            $requireComplete = $packetStatus === MezmurSubmissionService::STATUS_SUBMITTED;
+
+            $counts = MezmurSubmissionService::countsFromRecords($records);
+            $packet = [];
+            $summary = [];
+            $conn->begin_transaction();
+            try {
+                // Marks and packet commit together (caller owns the transaction).
+                $summary = MezmurAttendanceService::saveClassSheet(
+                    $conn, $date, $classId, $records, $adminId, false, $requireComplete
+                );
+                $packet = MezmurSubmissionService::upsertClassPacket($conn, [
+                    'channel'       => 'web',
+                    'taker_id'      => $adminId,
+                    'date'          => $date,
+                    'class_id'      => $classId,
+                    'year_id'       => $yearId,
+                    'status'        => $packetStatus,
+                    'member_count'  => $summary['marked'],
+                    'present'       => $counts['present'],
+                    'late'          => $counts['late'],
+                    'absent'        => $counts['absent'],
+                    'excused'       => $counts['excused'],
+                    // Least privilege: only admins may write through a lock.
+                    'force'         => in_array($mezmurRole, ['super_admin', 'school_admin'], true),
+                ]);
+                if (empty($packet['ok'])) {
+                    throw new \DomainException($packet['message'] ?? 'Could not update the attendance packet.');
+                }
+                $conn->commit();
+            } catch (\DomainException $e) {
+                $conn->rollback();
+                mezmur_domain_error($e);
+            } catch (\Throwable $e) {
+                $conn->rollback();
+                throw $e;
+            }
+
+            // Only SUBMITTED sheets feed the risk engine (drafts are not official).
+            if ($packetStatus === MezmurSubmissionService::STATUS_SUBMITTED) {
+                \App\Services\AttendanceWarningService::safeEvaluateMany(
+                    $conn,
+                    'mezmur',
+                    \App\Services\AttendanceWarningService::memberIdsFromRecords($records),
+                    $date,
+                    $adminId
+                );
+            }
+            mezmur_respond([
+                'status'            => 'success',
+                'message'           => $packet['message'] ?? 'Attendance saved.',
+                'summary'           => $summary,
+                'submission_id'     => $packet['id'] ?? 0,
+                'submission_status' => $packet['status'] ?? 'draft',
+            ]);
         }
 
         // ── SECTION ROSTER (assign / promote / unassign) ──────

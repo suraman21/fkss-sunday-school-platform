@@ -99,10 +99,17 @@ class F8ServerCodes(unittest.TestCase):
         self.assertNotIn("['code' => 'ALREADY_SUBMITTED', 'review']", self.gra)
 
     def test_mezmur_lock_and_domain_rejection(self):
+        # sql/109 added a SECOND write path (POST /mezmur/class-sheet)
+        # beside the legacy POST /mezmur/sheet. Both are offline-drainable
+        # and both must stay machine-rejectable, exactly like attendance's
+        # save + submit pair above: a taker must never see a 409 that the
+        # outbox cannot classify.
         self.assertEqual(
-            self.mez.count("['code' => 'ALREADY_SUBMITTED']"), 1)
+            self.mez.count("['code' => 'ALREADY_SUBMITTED']"), 2,
+            'section sheet + class sheet locks must both be machine-rejectable')
         self.assertEqual(
-            self.mez.count("['code' => 'WORKFLOW_REJECTED']"), 1)
+            self.mez.count("['code' => 'WORKFLOW_REJECTED']"), 2,
+            'both write paths must code their DomainException rejection')
         # The hymn_save 409 conflict (data.item server-wins protocol,
         # handled by hymn_store.dart) must stay untouched by F8.
         hymn_conflict = re.search(

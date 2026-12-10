@@ -31,6 +31,9 @@ require_once __DIR__ . '/ReviewTransitionPolicy.php';
 require_once __DIR__ . '/SecurityAuditService.php';
 require_once __DIR__ . '/MemberCategory.php';
 require_once __DIR__ . '/AttendanceSubmissionEventService.php';
+// sql/109: class-keyed packets. The section readers above stay for the
+// legacy section-era history; the class readers below need this resolver.
+require_once __DIR__ . '/MezmurClassService.php';
 
 final class MezmurSubmissionService
 {
@@ -157,6 +160,327 @@ final class MezmurSubmissionService
         } catch (\Throwable $e) {
             error_log('[mezmur-audit] ' . $e->getMessage());
         }
+    }
+
+    // ── class-keyed packets (sql/109) ───────────────────────────
+    //
+    // Mezmur attendance moved from SECTION to CLASS. The packet key is now
+    //   (attendance_date, academic_year_id, class_id, is_unassigned)
+    // with class_id = NULL + is_unassigned = 1 for the virtual Unassigned
+    // bucket. The section methods above stay: they still read the legacy
+    // section-era packets, which are never rewritten and remain reviewable
+    // as a separate "Section history (legacy)" view.
+    //
+    // Every class-keyed reader filters on `class_key_lock = 1`, the generated
+    // column added by sql/109, so legacy packets (NULL class_id, is_unassigned
+    // = 0) can never be confused with an Unassigned packet.
+
+    /**
+     * Status of one (date, year, class) packet. $classId = 0 is the
+     * Unassigned bucket. Null when no packet exists.
+     */
+    public static function classPacketStatus(\mysqli $conn, string $date, int $classId, int $yearId): ?string
+    {
+        if (!self::validDate($date) || $yearId <= 0 || $classId < 0) {
+            return null;
+        }
+        $isUnassigned = $classId === MezmurClassService::UNASSIGNED_ID ? 1 : 0;
+        $classParam = $classId > 0 ? $classId : null;
+        try {
+            $stmt = $conn->prepare(
+                "SELECT status FROM mezmur_submissions
+                  WHERE attendance_date = ?
+                    AND academic_year_id = ?
+                    AND class_key_lock = 1
+                    AND is_unassigned = ?
+                    AND ((? IS NULL AND class_id IS NULL) OR class_id = ?)
+                  ORDER BY id DESC LIMIT 1"
+            );
+            if (!$stmt) {
+                return null;
+            }
+            $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+            $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            return $row ? self::normalizeStatus($row['status'] ?? '') : null;
+        } catch (\Throwable $e) {
+            // Migration not run yet, or an unready table: no packet, never 500.
+            return null;
+        }
+    }
+
+    /** True when any mark exists for this class on this date. */
+    public static function classPacketHasRows(\mysqli $conn, string $date, int $classId, ?string $onDate = null): bool
+    {
+        if (!self::validDate($date)) {
+            return false;
+        }
+        try {
+            $rows = MezmurClassService::roster($conn, $classId, $onDate ?? $date);
+            if ($rows === []) {
+                return false;
+            }
+            $ids = array_map(static fn($r) => (int)$r['id'], $rows);
+            $marks = MezmurClassService::marksForMembers($conn, $date, $ids);
+            return $marks !== [];
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+
+    /**
+     * Status, or "submitted" for class sheets that have marks but no packet
+     * yet (mirrors resolvedStatus()'s legacy tolerance).
+     */
+    public static function classResolvedStatus(\mysqli $conn, string $date, int $classId, int $yearId): ?string
+    {
+        $status = self::classPacketStatus($conn, $date, $classId, $yearId);
+        if ($status !== null) {
+            return $status;
+        }
+        return self::classPacketHasRows($conn, $date, $classId) ? self::STATUS_SUBMITTED : null;
+    }
+
+    /** Reviewer feedback for a class-keyed packet, only while revision_needed. */
+    public static function classReview(\mysqli $conn, string $date, int $classId, int $yearId): ?array
+    {
+        if (!self::validDate($date) || $yearId <= 0) {
+            return null;
+        }
+        $isUnassigned = $classId === MezmurClassService::UNASSIGNED_ID ? 1 : 0;
+        $classParam = $classId > 0 ? $classId : null;
+        try {
+            $stmt = $conn->prepare(
+                "SELECT ms.review_notes, ms.reviewed_at, COALESCE(u.full_name, '') AS reviewer_name
+                   FROM mezmur_submissions ms
+                   LEFT JOIN users u ON ms.reviewed_by = u.id
+                  WHERE ms.attendance_date = ?
+                    AND ms.academic_year_id = ?
+                    AND ms.class_key_lock = 1
+                    AND ms.is_unassigned = ?
+                    AND ((? IS NULL AND ms.class_id IS NULL) OR ms.class_id = ?)
+                    AND ms.status = 'revision_needed'
+                  ORDER BY ms.id DESC LIMIT 1"
+            );
+            if (!$stmt) {
+                return null;
+            }
+            $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+            $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!$row) {
+                return null;
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+        return [
+            'review_notes'  => (string)($row['review_notes'] ?? ''),
+            'reviewed_at'   => (string)($row['reviewed_at'] ?? ''),
+            'reviewer_name' => (string)($row['reviewer_name'] ?? ''),
+        ];
+    }
+
+    /** May this actor still write this class packet? */
+    public static function classTakerMayWrite(\mysqli $conn, array $auth, string $date, int $classId, int $yearId): bool
+    {
+        if (self::staffCanOverride($auth)) {
+            return true;
+        }
+        $status = self::classResolvedStatus($conn, $date, $classId, $yearId);
+        return $status === null || self::statusIsOpen($status);
+    }
+
+    /**
+     * Create or update one (date, year, class) packet.
+     *
+     * Mirrors upsert() exactly — same lock guard, same stale-review clearing
+     * on entering the queue, same re-assert inside the UPDATE — but keyed by
+     * class instead of section. Both keys are handled separately for the same
+     * reason: a section-era packet must not be silently converted into a class
+     * packet, because its members were grouped by an axis that no longer
+     * exists.
+     *
+     * @param array{taker_id:int,date:string,class_id:int,year_id:int,status:string,
+     *              member_count?:int,present?:int,late?:int,absent?:int,excused?:int,
+     *              client_op_id?:?string,force?:bool,channel?:string} $opts
+     * @return array{ok:bool,id:int,status:string,message:string}
+     */
+    public static function upsertClassPacket(\mysqli $conn, array $opts): array
+    {
+        $takerId = (int)($opts['taker_id'] ?? 0);
+        $date    = trim((string)($opts['date'] ?? ''));
+        $yearId  = (int)($opts['year_id'] ?? 0);
+        $classId = (int)($opts['class_id'] ?? 0);
+        $status  = self::normalizeStatus($opts['status'] ?? self::STATUS_INCOMPLETE);
+        if ($status === self::STATUS_DRAFT) {
+            $status = self::STATUS_INCOMPLETE;
+        }
+        $isUnassigned = $classId === MezmurClassService::UNASSIGNED_ID ? 1 : 0;
+        $count   = max(0, min(1000000, (int)($opts['member_count'] ?? 0)));
+        $present = max(0, min(1000000, (int)($opts['present'] ?? 0)));
+        $late    = max(0, min(1000000, (int)($opts['late'] ?? 0)));
+        $absent  = max(0, min(1000000, (int)($opts['absent'] ?? 0)));
+        $excused = max(0, min(1000000, (int)($opts['excused'] ?? 0)));
+        $opId    = isset($opts['client_op_id']) ? mb_substr((string)$opts['client_op_id'], 0, 64) : null;
+        if ($opId === '') {
+            $opId = null;
+        }
+
+        if ($takerId <= 0 || !self::validDate($date) || $yearId <= 0 || $classId < 0) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'Class, year, taker and date are required.'];
+        }
+
+        $ident = MezmurClassService::identity($conn, $classId);
+        if ($ident === null) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'That class does not exist or is no longer active.'];
+        }
+        $sectionLabel = $ident['is_unassigned'] ? MezmurClassService::unassignedLabel() : (string)$ident['class_name'];
+        $classParam = $classId > 0 ? $classId : null;
+
+        $existingId = 0;
+        $curStatus = '';
+        try {
+            $stmt = $conn->prepare(
+                "SELECT id, status FROM mezmur_submissions
+                  WHERE attendance_date = ?
+                    AND academic_year_id = ?
+                    AND class_key_lock = 1
+                    AND is_unassigned = ?
+                    AND ((? IS NULL AND class_id IS NULL) OR class_id = ?)
+                  ORDER BY id DESC LIMIT 1"
+            );
+            if ($stmt) {
+                $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+                $stmt->execute();
+                $row = $stmt->get_result()->fetch_assoc();
+                $stmt->close();
+                $existingId = (int)($row['id'] ?? 0);
+                $curStatus  = (string)($row['status'] ?? '');
+            }
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'The submission tables are not ready on this server. '
+                               . 'Ask the administrator to run sql/024_mezmur_submissions.sql and sql/109_mezmur_class_attendance.sql.'];
+        }
+
+        $submittedAt = $status === self::STATUS_SUBMITTED ? date('Y-m-d H:i:s') : null;
+
+        if ($existingId > 0) {
+            if (!self::statusIsOpen($curStatus) && empty($opts['force'])) {
+                return ['ok' => false, 'id' => $existingId, 'status' => self::normalizeStatus($curStatus),
+                        'message' => 'This attendance is already submitted. Only administrators can change it.'];
+            }
+            // Same rule as upsert(): clear the PREVIOUS review decision when the
+            // packet re-enters the queue, or the reviewer's stale note reappears
+            // on a fresh submission and the inbox cannot tell them apart.
+            $entersReviewQueue = $status === self::STATUS_SUBMITTED
+                && self::normalizeStatus($curStatus) !== self::STATUS_SUBMITTED;
+            $clearReviewSql = $entersReviewQueue
+                ? ', review_notes = NULL, reviewed_by = NULL, reviewed_at = NULL'
+                : '';
+            // Re-assert the precondition in the write itself: the SELECT above is
+            // a plain read, so a reviewer could decide the packet in between.
+            $lockGuard = empty($opts['force'])
+                ? " AND status IN ('draft','incomplete','revision_needed')"
+                : '';
+            try {
+                $up = $conn->prepare(
+                    "UPDATE mezmur_submissions
+                        SET status = ?, taker_id = ?, member_count = ?, present_count = ?,
+                            late_count = ?, absent_count = ?, excused_count = ?,
+                            client_op_id = COALESCE(?, client_op_id),
+                            submitted_at = COALESCE(?, submitted_at)" . $clearReviewSql . "
+                      WHERE id = ?" . $lockGuard
+                );
+            } catch (\Throwable $e) {
+                $up = false;
+            }
+            if (!$up) {
+                return ['ok' => false, 'id' => $existingId, 'status' => $status,
+                        'message' => 'Could not update the attendance packet.'];
+            }
+            $up->bind_param('siiiiiissi', $status, $takerId, $count, $present, $late, $absent, $excused, $opId, $submittedAt, $existingId);
+            $ok = $up->execute();
+            $changed = $up->affected_rows;
+            $up->close();
+            if ($ok && $changed === 0 && empty($opts['force'])) {
+                $verify = $conn->prepare("SELECT status FROM mezmur_submissions WHERE id = ? LIMIT 1");
+                if ($verify) {
+                    $verify->bind_param('i', $existingId);
+                    $verify->execute();
+                    $vStatus = (string)(($verify->get_result()->fetch_assoc() ?: [])['status'] ?? '');
+                    $verify->close();
+                    if ($vStatus !== '' && !self::statusIsOpen($vStatus)) {
+                        return ['ok' => false, 'id' => $existingId, 'status' => self::normalizeStatus($vStatus),
+                                'message' => 'This attendance is already submitted. Only administrators can change it.'];
+                    }
+                }
+            }
+            if ($ok) {
+                self::auditPacket($conn, $date, $sectionLabel, $takerId, $status, $count);
+                if ($changed > 0 && $entersReviewQueue) {
+                    AttendanceSubmissionEventService::record(
+                        $conn, 'mezmur', $existingId, self::normalizeStatus($curStatus), self::STATUS_SUBMITTED,
+                        $takerId, '', (string)($opts['channel'] ?? 'web')
+                    );
+                }
+            }
+            return [
+                'ok' => (bool)$ok,
+                'id' => $existingId,
+                'status' => $status,
+                'message' => $status === self::STATUS_SUBMITTED
+                    ? 'Attendance submitted to the Mezmur department.'
+                    : 'Saved as a draft for the Mezmur department.',
+            ];
+        }
+
+        try {
+            $ins = $conn->prepare(
+                "INSERT INTO mezmur_submissions
+                    (attendance_date, section, class_id, is_unassigned, academic_year_id,
+                     taker_id, status, member_count, present_count, late_count,
+                     absent_count, excused_count, submitted_at, client_op_id)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            );
+        } catch (\Throwable $e) {
+            $ins = false;
+        }
+        if (!$ins) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'The submission tables are not ready on this server. '
+                               . 'Ask the administrator to run sql/024_mezmur_submissions.sql and sql/109_mezmur_class_attendance.sql.'];
+        }
+        $ins->bind_param(
+            'ssiisissiiiiis',
+            $date, $sectionLabel, $classParam, $isUnassigned, $yearId,
+            $takerId, $status, $count, $present, $late, $absent, $excused, $submittedAt, $opId
+        );
+        $ok = $ins->execute();
+        $id = (int)$ins->insert_id;
+        $ins->close();
+        if ($ok) {
+            self::auditPacket($conn, $date, $sectionLabel, $takerId, $status, $count);
+            if ($id > 0 && $status === self::STATUS_SUBMITTED) {
+                AttendanceSubmissionEventService::record(
+                    $conn, 'mezmur', $id, '', self::STATUS_SUBMITTED, $takerId, '', (string)($opts['channel'] ?? 'web')
+                );
+            }
+        }
+        return [
+            'ok' => (bool)$ok,
+            'id' => $id,
+            'status' => $status,
+            'message' => $status === self::STATUS_SUBMITTED
+                ? 'Attendance submitted to the Mezmur department.'
+                : 'Saved as a draft for the Mezmur department.',
+        ];
     }
 
     // ── packet reads ────────────────────────────────────────────

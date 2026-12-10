@@ -167,8 +167,12 @@ class MezmurAttendanceTests(unittest.TestCase):
             self.assertIn('id="section-%s"' % section, self.shell)
         self.assertIn("$requiredRoles = ['super_admin', 'school_admin', 'mezmur_dept'];", self.shell)
         self.assertIn("$requiredFeature = 'mezmur';", self.shell)
-        self.assertIn('id="mzViewSection"', self.shell)
+        # sql/109 — class picker is the axis; the section picker is the
+        # legacy-history path and is labelled as such.
+        self.assertIn('id="mzViewClass"', self.shell)
         self.assertIn('Mezmur.viewSheet()', self.shell)
+        self.assertIn('id="mzViewLegacySection"', self.shell)
+        self.assertIn('Mezmur.viewLegacySheet()', self.shell)
         self.assertNotIn('Mezmur.openDay()', self.shell)  # taking moved to mobile
         self.assertNotIn('mzSessionModal', self.shell)
 

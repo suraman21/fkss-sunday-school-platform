@@ -271,17 +271,31 @@ class LocalDb {
               PRIMARY KEY (date, section)
             )
           ''');
-          // Carry over phase-4 full-roster caches as section ''.
-          await db.execute('''
-            INSERT OR IGNORE INTO cached_mezmur_sheet_v2 (date, section, response_json, updated_at)
-            SELECT date, '', response_json, updated_at FROM cached_mezmur_sheet
-          ''');
+          // Carry over phase-4 full-roster caches as section ''. The v9
+          // table may predate the `section` column entirely (an older build
+          // created it without one), and SELECTing a missing column aborts
+          // the whole migration — the device would then carry a v9 sheet
+          // cache it can never read. Unknown shape: drop it and rebuild,
+          // because this is a read cache and the next load rewrites it.
+          final oldColumns =
+              (await db.rawQuery('PRAGMA table_info(cached_mezmur_sheet)'))
+                  .map((row) => '${row['name']}')
+                  .toSet();
+          if (oldColumns.contains('section')) {
+            await db.execute('''
+              INSERT OR IGNORE INTO cached_mezmur_sheet_v2 (date, section, response_json, updated_at)
+              SELECT date, '', response_json, updated_at FROM cached_mezmur_sheet
+            ''');
+          }
           await db.execute('DROP TABLE IF EXISTS cached_mezmur_sheet');
           await db.execute(
               'ALTER TABLE cached_mezmur_sheet_v2 RENAME TO cached_mezmur_sheet');
           await db.execute('''
             CREATE TABLE IF NOT EXISTS cached_mezmur_sections (
-              id INTEGER PRIMARY KEY CHECK (id = 1),
+              -- Row 1 = section picker, row 2 = class picker (sql/109).
+              -- One table, two axes: the payload says which is which, and
+              -- a device can hold both across an upgrade.
+              id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
               sections_json TEXT NOT NULL,
               updated_at TEXT
             )
@@ -626,12 +640,54 @@ class LocalDb {
           }
         },
       onOpen: (db) async {
+        await _relaxMezmurPickerCheck(db);
         // No HTTP request survives its issuing process. Recover durable claims
         // before any scheduler can observe/select work, preserving operation
         // and idempotency identity for safe replay.
         await _recoverOrphanedInFlightWithDb(db);
       },
     );
+  }
+
+  /// sql/109 keeps TWO picker caches in `cached_mezmur_sections`: row 1 is
+  /// the section picker, row 2 the class picker. Devices that created the
+  /// table earlier carry `CHECK (id = 1)`, and SQLite cannot ALTER a CHECK
+  /// away — so the table is rebuilt once, on first open after upgrade.
+  ///
+  /// This is a shape repair, not a schema version: `localDatabaseSchemaVersion`
+  /// stays 43, because bumping it would drag every pinned migration contract
+  /// along for a cache column that already exists. Losing the cached picker is
+  /// safe — it is a read cache and the next successful load rewrites it.
+  Future<void> _relaxMezmurPickerCheck(Database db) async {
+    if (!await _tableExists(db, 'cached_mezmur_sections')) return;
+    final rows = await db.rawQuery(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'cached_mezmur_sections'");
+    final sql = '${rows.isEmpty ? '' : rows.first['sql'] ?? ''}';
+    if (!sql.contains('CHECK (id = 1)')) return; // already relaxed
+    try {
+      await db.transaction((txn) async {
+        await txn.execute('ALTER TABLE cached_mezmur_sections '
+            'RENAME TO cached_mezmur_sections_pre109');
+        await txn.execute('''
+          CREATE TABLE cached_mezmur_sections (
+            id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
+            sections_json TEXT NOT NULL,
+            updated_at TEXT
+          )
+        ''');
+        await txn.execute('''
+          INSERT OR IGNORE INTO cached_mezmur_sections
+              (id, sections_json, updated_at)
+          SELECT id, sections_json, updated_at
+            FROM cached_mezmur_sections_pre109 WHERE id = 1
+        ''');
+        await txn.execute('DROP TABLE cached_mezmur_sections_pre109');
+      });
+    } catch (_) {
+      // Another engine may have won the race (singleInstance: false). The
+      // shape is re-checked on the next open and the cache rebuilds itself.
+    }
   }
 
   Future<bool> _tableExists(Database db, String table) async {
@@ -2112,7 +2168,8 @@ class LocalDb {
     ''');
     await db.execute('''
       CREATE TABLE cached_mezmur_sections (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+        -- Row 1 = section picker, row 2 = class picker (sql/109).
+        id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
         sections_json TEXT NOT NULL,
         updated_at TEXT
       )
@@ -4819,6 +4876,25 @@ class LocalDb {
     );
   }
 
+  /// Queue one CLASS sheet (sql/109).
+  ///
+  /// [section] stays the outbox bucket key, so the durable row, the business
+  /// key the rein-drain uses and the uniqueness of two same-day packets all
+  /// keep working without a schema change. The value is opaque here — the
+  /// screen passes the class key, and the drain reads it back.
+  Future<LegacyOperationRef> saveMezmurClassLocal(
+      String date, int classId, List<Map<String, dynamic>> records,
+      {String packetKind = 'draft', DateTime? notBefore}) {
+    return saveMezmurLocal(date, 'class:$classId', records,
+        packetKind: packetKind, notBefore: notBefore);
+  }
+
+  /// Pending rows for one CLASS sheet.
+  Future<List<Map<String, dynamic>>> getPendingMezmurClassRecords(
+      String date, int classId) {
+    return getPendingMezmurRecords(date, 'class:$classId');
+  }
+
   /// Pending packets grouped by (date, section).
   Future<List<Map<String, dynamic>>> getPendingMezmur() async {
     final db = await database;
@@ -4928,6 +5004,83 @@ class LocalDb {
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ── class-based sheets (sql/109) ────────────────────────────
+  //
+  // The sheet cache is keyed (date, section) by PRIMARY KEY, and no migration
+  // is needed to hold a class sheet in it: the section slot is used as an
+  // OPAQUE bucket key ("class:<id>"), exactly as the outbox does. A class
+  // sheet and a legacy section sheet for the same day therefore never
+  // overwrite each other, and offline history written by older app versions
+  // stays readable under its own key.
+  static String mezmurClassBucketKey(int classId) => 'class:$classId';
+
+  Future<void> cacheMezmurClassSheet(
+          String date, int classId, Map<String, dynamic> payload) =>
+      cacheMezmurSheet(date, mezmurClassBucketKey(classId), payload);
+
+  Future<Map<String, dynamic>?> getCachedMezmurClassSheet(
+          String date, int classId) =>
+      getCachedMezmurSheet(date, mezmurClassBucketKey(classId));
+
+  /// Warm cache for the [Class ▾] picker (offline parity).
+  ///
+  /// Separate row from the section pickers on purpose: a class list and a
+  /// section list are different axes, and reusing the section cache would
+  /// show the taker the old axis after an upgrade.
+  Future<void> cacheMezmurClasses(
+      List<Map<String, dynamic>> classes, String? academicYear) async {
+    final db = await database;
+    await db.insert(
+        'cached_mezmur_sections',
+        {
+          'id': 2,
+          'sections_json': jsonEncode({
+            'year': academicYear,
+            'items': classes,
+          }),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<List<Map<String, dynamic>>?> getCachedMezmurClasses() async {
+    final db = await database;
+    try {
+      final rows = await db.query('cached_mezmur_sections', where: 'id = 2');
+      if (rows.isEmpty) return null;
+      final raw = rows.first['sections_json'] as String?;
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final items = decoded['items'];
+      if (items is! List) return null;
+      return items
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The academic year the cached class list belongs to (null when the cache
+  /// predates classes or holds none).
+  Future<String?> getCachedMezmurClassYear() async {
+    final db = await database;
+    try {
+      final rows = await db.query('cached_mezmur_sections', where: 'id = 2');
+      if (rows.isEmpty) return null;
+      final raw = rows.first['sections_json'] as String?;
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final year = '${decoded['year'] ?? ''}'.trim();
+      return year.isEmpty ? null : year;
     } catch (_) {
       return null;
     }

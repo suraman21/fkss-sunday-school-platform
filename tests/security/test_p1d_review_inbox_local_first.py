@@ -377,7 +377,8 @@ class P1DDoNotTouch(unittest.TestCase):
         self.assertIn('getCachedMezmurDays', home)
         self.assertIn('take(5)', home)
         attend = read(MEZMUR_ATTEND)
-        self.assertIn('getCachedMezmurSheet', attend)
+        # sql/109: class-scoped cache read (same local-first role).
+        self.assertIn('getCachedMezmurClassSheet', attend)
         # P1-C's table and migration branch still exist.
         self.assertIn('cached_mezmur_days', self.ldb)
         self.assertIn('if (oldVersion < 28)', self.ldb)
