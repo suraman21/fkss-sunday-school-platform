@@ -1099,6 +1099,28 @@ final class MezmurSubmissionService
             $params[] = (string)$filters['to'];
             $types .= 's';
         }
+        // FILTERING, post-sql/109.
+        //
+        // Three shapes can be in the table at once, and a filter must be able
+        // to name each of them without pretending the others do not exist:
+        //
+        //   class_id = N                 a class packet
+        //   is_unassigned = 1            the virtual Unassigned bucket
+        //   class_id IS NULL, 0 marks    a LEGACY section packet
+        //
+        // `section` is still honoured because packets taken before sql/109
+        // were filed that way and the department still needs to find them.
+        $classId = $filters['class_id'] ?? null;
+        if ($classId !== null && $classId !== '') {
+            if ((int)$classId === 0) {
+                // id 0 is how the client spells the Unassigned bucket.
+                $where[] = 'ms.is_unassigned = 1';
+            } else {
+                $where[] = 'ms.class_id = ? AND ms.is_unassigned = 0';
+                $params[] = (int)$classId;
+                $types .= 'i';
+            }
+        }
         $section = trim((string)($filters['section'] ?? ''));
         if ($section !== '') {
             $where[] = 'ms.section = ?';
@@ -1131,15 +1153,23 @@ final class MezmurSubmissionService
         if ($page > $totalPages) $page = $totalPages;
         $offset = ($page - 1) * $perPage;
 
-        $sql = "SELECT ms.id, ms.attendance_date, ms.section, ms.taker_id, ms.status,
+        // sql/109: the packet axis is a CLASS (with `is_unassigned = 1` for the
+        // virtual bucket), so the reviewer sees the class a sheet belongs to,
+        // not the age-bucket section it used to be filed under. `ms.section` is
+        // still selected: legacy packets have no class and must keep rendering
+        // their section rather than a blank cell.
+        $sql = "SELECT ms.id, ms.attendance_date, ms.section, ms.class_id,
+                       ms.is_unassigned, ms.academic_year_id, ms.taker_id, ms.status,
                        ms.member_count, ms.present_count, ms.late_count, ms.absent_count,
                        ms.excused_count, ms.submitted_at, ms.reviewed_by, ms.reviewed_at,
                        ms.review_notes, ms.created_at, ms.updated_at,
                        u.full_name AS taker_name,
-                       rv.full_name AS reviewer_name
+                       rv.full_name AS reviewer_name,
+                       c.class_name, c.class_code, c.section AS class_section
                 FROM mezmur_submissions ms
                 LEFT JOIN users u ON ms.taker_id = u.id
                 LEFT JOIN users rv ON ms.reviewed_by = rv.id
+                LEFT JOIN classes c ON c.id = ms.class_id
                 WHERE $whereSql
                 ORDER BY ms.updated_at DESC, ms.id DESC
                 LIMIT ? OFFSET ?";
@@ -1191,7 +1221,14 @@ final class MezmurSubmissionService
             return null;
         }
         $packet = self::presentRow($raw);
-        $packet['rows'] = self::rows($conn, (string)$packet['attendance_date'], (string)$packet['section']);
+        // Read the marks by the axis the packet was TAKEN on. A class packet
+        // whose rows were looked up by section would show a different roster
+        // than the one the taker marked — the reviewer would approve numbers
+        // nobody ever saw.
+        $packet['rows'] = $packet['is_legacy_section']
+            ? self::rows($conn, (string)$packet['attendance_date'], (string)$packet['section'])
+            : self::rowsForClass($conn, (string)$packet['attendance_date'],
+                (int)$packet['class_id'], (bool)$packet['is_unassigned']);
         // Phase 3: durable per-packet history (submitted / returned /
         // reopened / rejected, with actor, reason, EC timestamp).
         $packet['events'] = AttendanceSubmissionEventService::forPacket($conn, 'mezmur', $id);
@@ -1238,6 +1275,121 @@ final class MezmurSubmissionService
             return $rows;
         } catch (\Throwable $e) {
             return [];
+        }
+    }
+
+    /**
+     * The marks of one CLASS packet.
+     *
+     * Membership is decided by `class_enrollments` — the same table the taker
+     * screen's roster comes from — so a reviewer sees the members the taker
+     * had on screen. `class_id = 0` (or `is_unassigned`) is the virtual
+     * bucket: members with NO active enrolment in the packet's academic year.
+     *
+     * A member who transferred AFTER the sheet was taken would otherwise drop
+     * out of the review entirely (their `ce.class_id` no longer matches) while
+     * their mark still exists. So the roster is the UNION of "enrolled now"
+     * and "was marked on this sheet", which keeps history intact: the marks
+     * are the record, and nothing is re-attributed to today's class.
+     */
+    public static function rowsForClass(\mysqli $conn, string $date, int $classId,
+                                        bool $unassigned = false): array
+    {
+        if (!self::validDate($date) || ($classId <= 0 && !$unassigned)) {
+            return [];
+        }
+        try {
+            if ($unassigned) {
+                $year = self::packetYear($conn, $date, true);
+                $stmt = $conn->prepare(
+                    "SELECT a.member_id, a.status, a.notes,
+                            m.student_name, m.father_name, m.member_code
+                       FROM mezmur_attendance a
+                       JOIN members m ON m.id = a.member_id
+                      WHERE a.attendance_date = ?
+                        AND NOT EXISTS (
+                              SELECT 1 FROM class_enrollments ce
+                               WHERE ce.member_id = a.member_id
+                                 AND ce.status = 'active'
+                                 AND ce.academic_year_id = ?
+                            )");
+                if (!$stmt) {
+                    return [];
+                }
+                $stmt->bind_param('si', $date, $year);
+            } else {
+                // Rows on the sheet are keyed by day + member, and the packet
+                // says which class that day's sheet belonged to. Selecting by
+                // "member is in this class today" alone would erase anyone who
+                // has since moved, so both conditions are OR-ed.
+                $stmt = $conn->prepare(
+                    "SELECT a.member_id, a.status, a.notes,
+                            m.student_name, m.father_name, m.member_code
+                       FROM mezmur_attendance a
+                       JOIN members m ON m.id = a.member_id
+                      WHERE a.attendance_date = ?
+                        AND (
+                              a.member_id IN (
+                                  SELECT ce.member_id FROM class_enrollments ce
+                                   WHERE ce.class_id = ? AND ce.status = 'active')
+                              OR EXISTS (
+                                  SELECT 1 FROM mezmur_submissions msub
+                                   WHERE msub.attendance_date = a.attendance_date
+                                     AND msub.class_id = ?
+                                     AND msub.is_unassigned = 0)
+                            )
+                      ORDER BY m.student_name, m.father_name
+                      LIMIT 100000");
+                if (!$stmt) {
+                    return [];
+                }
+                $stmt->bind_param('sii', $date, $classId, $classId);
+            }
+            $stmt->execute();
+            $rows = [];
+            $r = $stmt->get_result();
+            while ($row = $r->fetch_assoc()) {
+                $rows[] = [
+                    'member_id' => (int)$row['member_id'],
+                    'student_name' => $row['student_name'] ?? '',
+                    'father_name' => $row['father_name'] ?? '',
+                    'member_code' => $row['member_code'] ?? '',
+                    'status' => $row['status'] ?? '',
+                    'notes' => $row['notes'] ?? '',
+                ];
+            }
+            $stmt->close();
+            return $rows;
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * The academic year a packet belongs to (0 when unknown).
+     *
+     * The Unassigned roster is "no active enrolment IN THAT YEAR", so the year
+     * is a filter, not decoration — without it the bucket would be computed
+     * against whatever year happens to be current when the reviewer looks.
+     */
+    private static function packetYear(\mysqli $conn, string $date, bool $unassigned): int
+    {
+        try {
+            $stmt = $conn->prepare(
+                "SELECT academic_year_id FROM mezmur_submissions
+                  WHERE attendance_date = ? AND is_unassigned = ?
+                  ORDER BY id DESC LIMIT 1");
+            if (!$stmt) {
+                return 0;
+            }
+            $flag = $unassigned ? 1 : 0;
+            $stmt->bind_param('si', $date, $flag);
+            $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            return $row ? (int)$row['academic_year_id'] : 0;
+        } catch (\Throwable $e) {
+            return 0;
         }
     }
 
@@ -1304,14 +1456,76 @@ final class MezmurSubmissionService
         return $stats;
     }
 
+    /**
+     * One label for one packet, so no caller has to re-derive it.
+     *
+     * Three cases, and they must stay visually distinct:
+     *   - the Unassigned bucket  → "Unassigned"
+     *   - a class packet         → the class name
+     *   - a legacy packet        → its section, marked as legacy
+     *
+     * The legacy marker matters: the department is told which sheets were
+     * taken before sql/109 rather than being shown a section name that looks
+     * like a class. Marks are never re-attributed, so the label has to say
+     * what the record actually is.
+     */
+    /** Strings a reviewer sees when the data cannot supply one. */
+    private const LABEL_UNASSIGNED = 'Unassigned';
+    private const LABEL_LEGACY_EMPTY = 'Section (legacy)';
+    private const LABEL_CLASS_FALLBACK = 'Class';
+
+    private static function displayLabel(string $className, bool $unassigned,
+                                         bool $legacy, string $section): string
+    {
+        if ($unassigned) {
+            return self::LABEL_UNASSIGNED;
+        }
+        if ($legacy) {
+            $name = trim($section);
+            return $name === '' ? self::LABEL_LEGACY_EMPTY : $name;
+        }
+        return $className === '' ? self::LABEL_CLASS_FALLBACK : $className;
+    }
+
     private static function presentRow(array $row): array
     {
         $status = self::normalizeStatus($row['status'] ?? '');
         $uiStatus = ($status === self::STATUS_INCOMPLETE) ? self::STATUS_DRAFT : $status;
+        // The class axis (sql/109). `is_unassigned` makes the bucket a real
+        // packet rather than "a packet with no class", and `class_id` 0 is the
+        // same spelling the client uses so the two can be compared directly.
+        $classId = isset($row['class_id']) ? (int)$row['class_id'] : null;
+        $unassigned = ((int)($row['is_unassigned'] ?? 0)) === 1;
+        $className = (string)($row['class_name'] ?? '');
+        if ($className === '' && $unassigned) {
+            $className = 'Unassigned';
+        }
+        // Legacy packets predate classes entirely: they keep their section.
+        $legacy = ($classId === null && !$unassigned);
         return [
             'id' => (int)$row['id'],
             'attendance_date' => $row['attendance_date'] ?? null,
+            // Kept for the legacy section view and for older clients.
             'section' => $row['section'] ?? '',
+            // The axis the department now reads. Never null: a legacy packet
+            // reports is_unassigned=0 and class_id=null, which is unambiguous.
+            'class_id' => $unassigned ? 0 : $classId,
+            'is_unassigned' => $unassigned,
+            'is_legacy_section' => $legacy,
+            'academic_year_id' => isset($row['academic_year_id'])
+                ? (int)$row['academic_year_id'] : null,
+            'class_name' => $className,
+            'class_code' => (string)($row['class_code'] ?? ''),
+            'class_section' => (string)($row['class_section'] ?? ''),
+            // What the table's Class column should print, decided on the
+            // server so the web console and any other reader cannot disagree.
+            //
+            // Deliberately NOT named `class_label`: the class LIST response
+            // uses class_name/class_code, and a second spelling of the same
+            // idea is how the two drift apart. This is a display string for a
+            // packet, not a field of a class.
+            'display_label' => self::displayLabel($className, $unassigned, $legacy,
+                (string)($row['section'] ?? '')),
             'taker_id' => isset($row['taker_id']) ? (int)$row['taker_id'] : null,
             'status' => $uiStatus,
             'status_label' => self::statusLabel($uiStatus),

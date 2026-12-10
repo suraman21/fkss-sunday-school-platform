@@ -645,5 +645,91 @@ class MobilePickerCacheShape(unittest.TestCase):
 
 
 
+class ReviewInboxIsClassKeyed(unittest.TestCase):
+    """The department's review inbox after sql/109.
+
+    This was the gap the taker-side conversion left: packets were WRITTEN with
+    a class_id, but the inbox still listed and filtered them by `ms.section`.
+    On a live install that is exactly what the department sees — a Submissions
+    tab whose filter says "All sections" and whose rows show an age bucket for
+    a sheet that was taken for Class 3. The write path being right is not the
+    feature; the reader has to be right too.
+    """
+
+    def setUp(self):
+        self.svc = read(ROOT / "admin" / "backend" / "services" /
+                        "MezmurSubmissionService.php")
+        self.api = read(ROOT / "admin" / "api_mezmur.php")
+        self.js = read(ROOT / "frontend" / "js" / "mezmur.js")
+        self.php = read(ROOT / "frontend" / "pages" / "mezmur_dept.php")
+
+    def test_list_query_carries_the_class_axis(self):
+        body = self.svc[self.svc.find("public static function listPackets"):]
+        body = body[:body.find("public static function detail(")]
+        self.assertIn("ms.class_id", body)
+        self.assertIn("ms.is_unassigned", body)
+        # The name has to come from the class table, not be re-derived here.
+        self.assertIn("LEFT JOIN classes c ON c.id = ms.class_id", body)
+        self.assertIn("c.class_name", body)
+
+    def test_filter_accepts_a_class_and_the_bucket(self):
+        body = self.svc[self.svc.find("public static function listPackets"):]
+        body = body[:body.find("public static function detail(")]
+        # class_id=0 is the client's spelling of Unassigned; it must not be
+        # treated as "no filter" (the classic off-by-one that shows everything).
+        self.assertIn("(int)$classId === 0", body)
+        self.assertIn("ms.is_unassigned = 1", body)
+        self.assertIn("ms.class_id = ? AND ms.is_unassigned = 0", body)
+        # legacy packets stay findable by the section they were filed under
+        self.assertIn("ms.section = ?", body)
+        # and the API passes it through
+        self.assertIn("'class_id' => isset($_GET['class_id'])", self.api)
+
+    def test_every_packet_reports_an_unambiguous_axis(self):
+        body = self.svc[self.svc.find("private static function presentRow"):]
+        for field in ("'class_id'", "'is_unassigned'", "'is_legacy_section'",
+                      "'display_label'", "'class_name'"):
+            self.assertIn(field, body, field)
+        # The three cases must be distinguishable, not collapsed into a name.
+        label = self.svc[self.svc.find("private static function displayLabel"):]
+        label = label[:label.find("private static function presentRow")]
+        self.assertIn("LABEL_UNASSIGNED", label)
+        self.assertIn("LABEL_LEGACY_EMPTY", label)
+        # Never class_label: that spelling belongs to the class LIST response,
+        # and two names for one idea is how endpoints drift apart.
+        self.assertNotIn("'class_label'", self.svc)
+
+    def test_detail_reads_marks_by_the_axis_the_packet_was_taken_on(self):
+        body = self.svc[self.svc.find("public static function detail("):]
+        body = body[:body.find("private static function")]
+        self.assertIn("is_legacy_section", body)
+        self.assertIn("rowsForClass", body)
+        # A class packet must never be resolved through the section lookup.
+        self.assertIn("? self::rows(", body)
+        self.assertIn(": self::rowsForClass(", body)
+
+    def test_unassigned_roster_is_scoped_to_the_packets_year(self):
+        body = self.svc[self.svc.find("public static function rowsForClass"):]
+        body = body[:body.find("private static function packetYear")]
+        # "no active enrolment" is only meaningful against the packet's own
+        # year; against "whichever year is current" it silently changes.
+        self.assertIn("ce.academic_year_id = ?", body)
+        self.assertIn("packetYear", body)
+        # A member who has since moved keeps their mark on the review screen.
+        self.assertIn("ce.status = 'active'", body)
+
+    def test_console_shows_a_class_not_a_section(self):
+        self.assertIn("id=\"mzSubClass\"", self.php)
+        self.assertIn("<th>Class</th>", self.php)
+        self.assertNotIn("id=\"mzSubSection\"", self.php)
+        self.assertIn("All classes", self.php)
+        # rows read the server's label so no two readers can disagree
+        self.assertIn("p.display_label", self.js)
+        self.assertIn("loadSubClassOptions", self.js)
+        self.assertIn("&class_id=", self.js)
+        self.assertNotIn("function loadSubSectionOptions", self.js)
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -369,9 +369,9 @@ ob_start();
                             <div class="page-head-sub">Drafts are still being worked on. Submitted means the taker finished.</div>
                         </div>
                         <div class="page-head-actions">
-                            <label class="school-label visually-hidden" for="mzSubSection">Section</label>
-                            <select id="mzSubSection" class="school-input" aria-label="Filter by section" onchange="Mezmur.loadSubmissions()">
-                                <option value="">All sections</option>
+                            <label class="school-label visually-hidden" for="mzSubClass">Class</label>
+                            <select id="mzSubClass" class="school-input" aria-label="Filter by class" onchange="Mezmur.loadSubmissions()">
+                                <option value="">All classes</option>
                             </select>
                             <label class="school-label visually-hidden" for="mzSubFrom">From date</label>
                             <input id="mzSubFrom" class="school-input" type="date" aria-label="From date" onchange="Mezmur.loadSubmissions()">
@@ -401,7 +401,7 @@ ob_start();
                             <thead>
                                 <tr>
                                     <th>Date</th>
-                                    <th>Section</th>
+                                    <th>Class</th>
                                     <th>Taker</th>
                                     <th>Members</th>
                                     <th>Result</th>
