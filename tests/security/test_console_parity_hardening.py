@@ -127,9 +127,14 @@ class MezmurSubmissionsParityTests(unittest.TestCase):
     def test_filters_live_in_the_header_like_edu(self):
         head = self.mz[self.mz.find('<div id="mzSessionListView">'):
                        self.mz.find('class="sub-tabs"')]
-        for el in ("mzSubSection", "mzSubFrom", "mzSubTo",
+        # sql/109 moved the Mezmur filter from sections to classes; the
+        # invariant is that the controls live in the header, not which axis
+        # they filter.
+        for el in ("mzSubClass", "mzSubFrom", "mzSubTo",
                    "exportSubmissions", "loadSubmissions"):
             self.assertIn(el, head, el)
+        # The retired section filter must not creep back in beside it.
+        self.assertNotIn("mzSubSection", head)
 
     def test_retired_confuser_cards_are_gone(self):
         for marker in (

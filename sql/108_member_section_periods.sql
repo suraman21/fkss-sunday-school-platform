@@ -44,7 +44,13 @@ CREATE TABLE IF NOT EXISTS `member_section_periods` (
     KEY `idx_msp_member` (`member_id`, `started_at`),
     KEY `idx_msp_member_open` (`member_id`, `ended_at`),
     KEY `idx_msp_section` (`section_name`, `started_at`, `ended_at`),
-    CONSTRAINT `fk_msp_member` FOREIGN KEY (`member_id`)
+    -- NOT `fk_msp_member`: sql/017_identity_codes.sql already owns that name
+    -- on `member_staff_positions`. InnoDB requires constraint names to be
+    -- unique per DATABASE, so reusing it fails with errno 121 ("Duplicate key
+    -- on write or update") — which looks like a data problem and is really a
+    -- name collision. `fk_msp_period_member` keeps the msp_ prefix (member
+    -- section period) without claiming a name another table already has.
+    CONSTRAINT `fk_msp_period_member` FOREIGN KEY (`member_id`)
         REFERENCES `members` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

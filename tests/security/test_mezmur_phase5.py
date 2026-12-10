@@ -263,7 +263,10 @@ class MezmurPhase5Tests(unittest.TestCase):
         # Excel export, detail + review modals.
         for token in [
             'id="mzSubTabDraft"', 'id="mzSubTabSubmitted"', 'id="mzSubTabInsights"',
-            'id="mzSubStatsRow"', 'id="mzSubInsights"', 'id="mzSubSection"',
+            # sql/109: the filter is the class axis. The contract being
+            # protected here is "the console has the edu clone's filters",
+            # not the word 'section'.
+            'id="mzSubStatsRow"', 'id="mzSubInsights"', 'id="mzSubClass"',
             'id="mzSubmissionsList"',
         ]:
             self.assertIn(token, self.shell)

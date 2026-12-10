@@ -1657,6 +1657,10 @@ try {
                 'from' => (string)($_GET['from'] ?? ''),
                 'to' => (string)($_GET['to'] ?? ''),
                 'section' => (string)($_GET['section'] ?? ''),
+                // sql/109: the review inbox filters by CLASS. `class_id=0`
+                // is the Unassigned bucket, matching how the client and the
+                // taker screen spell it.
+                'class_id' => isset($_GET['class_id']) ? (string)$_GET['class_id'] : '',
                 'page' => $_GET['page'] ?? 1,
                 'per_page' => $_GET['per_page'] ?? 50,
             ]);

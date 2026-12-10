@@ -866,7 +866,7 @@
             // legacy-history picker.
             loadClasses(true);
             loadLegacySections();
-            loadSubSectionOptions();
+            loadSubClassOptions();
             loadSubmissions();
         } else if (name === 'analytics' && !tabLoaded.analytics) {
             tabLoaded.analytics = true;
@@ -1001,7 +1001,7 @@
                 qb.innerHTML = packets.map(function (p) {
                     return '<tr class="clickable-row" onclick="Mezmur.gotoAttendance()" tabindex="0">' +
                         '<td class="nowrap">' + fmtDate(p.attendance_date) + '</td>' +
-                        '<td class="amharic">' + esc(p.section) + '</td>' +
+                        '<td class="amharic">' + esc(p.display_label || p.section) + '</td>' +
                         '<td>' + p.member_count + '</td>' +
                         '<td>' + statusChip(p.status) + '</td>' +
                         '<td class="nowrap text-dim">' + fmtDate(p.updated_at) + '</td></tr>';
@@ -2563,23 +2563,33 @@
         }).catch(function () { /* retried on tab re-entry */ });
     }
 
-    function loadSubSectionOptions() {
-        var sel = $('mzSubSection');
-        if (!sel) return;
-        apiGet('action=sections').then(function (d) {
-            if (d.status !== 'success' || !d.items) return;
+    /** The review inbox filters by CLASS (sql/109).
+     *
+     *  The list comes from action=classes — the same source the attendance
+     *  picker uses — so the filter can only offer classes that can actually
+     *  have packets. `class_id=0` is the Unassigned bucket.
+     *
+     *  A refusal (no current academic year) is shown as a disabled option
+     *  carrying the server's sentence, not as an empty dropdown: an empty
+     *  filter reads as "there are no classes", which is the opposite of the
+     *  truth in exactly the case that matters. */
+    function loadSubClassOptions() {
+        var sel = $('mzSubClass');
+        if (!sel) return Promise.resolve();
+        return apiGet('action=classes').then(function (d) {
             var cur = sel.value;
-            sel.innerHTML = '<option value="">All sections</option>' +
-                d.items.map(function (s) {
-                    var n = (s.members != null ? s.members : s.count);
-                    var label = s.section;
-                    if (s.section === 'ህጻናት') label = 'ህጻናት (A · 7–13)';
-                    else if (s.section === 'ማዕከላዊያን') label = 'ማዕከላዊያን (B · 14–17)';
-                    else if (s.section === 'ወጣቶች') label = 'ወጣቶች (C · 18+)';
-                    return '<option value="' + esc(s.section) + '">' + esc(label) + (n != null ? ' · ' + n : '') + '</option>';
+            if (d.status !== 'success' || !d.items) {
+                sel.innerHTML = '<option value="">All classes</option>' +
+                    '<option value="" disabled>' + esc(d.message || 'Classes unavailable') + '</option>';
+                return;
+            }
+            sel.innerHTML = '<option value="">All classes</option>' +
+                d.items.map(function (c) {
+                    return '<option value="' + esc(classKeyOf(c)) + '">' +
+                        esc(classLabelOf(c)) + '</option>';
                 }).join('');
             if (cur) sel.value = cur;
-        }).catch(function () { });
+        }).catch(function () { /* filter stays optional */ });
     }
 
     // ── days list ─────────────────────────────────────────────
@@ -2870,9 +2880,21 @@
                 if (p.status === 'submitted') {
                     actions += ' <button class="btn-primary btn-sm" title="Approve now" onclick="Mezmur.quickDecision(' + p.id + ',\'approved\')"><i class="fa-solid fa-check"></i></button>';
                 }
+                // The class a packet was taken for. `display_label` is decided
+                // server-side so the console cannot disagree with any other
+                // reader; a legacy packet keeps its section name and is marked
+                // as recorded rather than re-mapped onto today's classes.
+                var classCell = p.display_label
+                    ? (p.is_legacy_section
+                        ? '<span class="chip chip-dim" title="Taken before class-based attendance — shown as recorded">'
+                          + esc(p.display_label) + '</span>'
+                        : (p.is_unassigned
+                            ? '<span class="chip chip-warn">' + esc(p.display_label) + '</span>'
+                            : esc(p.display_label)))
+                    : sectionBadge(p.section);
                 return '<tr>' +
                     '<td class="nowrap">' + fmtDate(p.attendance_date) + '</td>' +
-                    '<td>' + sectionBadge(p.section) + '</td>' +
+                    '<td>' + classCell + '</td>' +
                     '<td>' + esc(p.taker_name || '—') + '</td>' +
                     '<td>' + p.member_count + '</td>' +
                     '<td style="font-weight:600;font-size:.78rem">' + result + '</td>' +
@@ -2901,9 +2923,16 @@
         if (!append) tb.innerHTML = skeletonRows(5);
         var status = $('mzSubTabStatus').value || 'draft';
         var q = 'action=submissions_list&page=' + page + '&per_page=' + perPage + '&status=' + encodeURIComponent(status);
+        // One filter, two shapes of packet. A class selection narrows to that
+        // class (0 = the Unassigned bucket); a section selection narrows to
+        // pre-sql/109 packets filed that way. #mzSubSection no longer exists in
+        // the markup, so this reads it defensively — a missing element must
+        // not silently drop the filter and show everything.
+        var cls = $('mzSubClass') ? $('mzSubClass').value : '';
         var sec = $('mzSubSection') ? $('mzSubSection').value : '';
         var from = $('mzSubFrom') ? $('mzSubFrom').value : '';
         var to = $('mzSubTo') ? $('mzSubTo').value : '';
+        if (cls) q += '&class_id=' + encodeURIComponent(cls);
         if (sec) q += '&section=' + encodeURIComponent(sec);
         if (from) q += '&from=' + encodeURIComponent(from);
         if (to) q += '&to=' + encodeURIComponent(to);
@@ -3041,9 +3070,11 @@
 
     function exportSubmissions() {
         if (!_allPackets.length) { window.toast('Nothing to export on this tab.', 'e'); return; }
-        var head = ['Date', 'Section', 'Taker', 'Members', 'Present', 'Late', 'Absent', 'Excused', 'Status', 'Updated'];
+        // 'Class or section': both shapes appear in one export, and the server's
+        // display_label already distinguishes them.
+        var head = ['Date', 'Class', 'Taker', 'Members', 'Present', 'Late', 'Absent', 'Excused', 'Status', 'Updated'];
         var rows = _allPackets.map(function (p) {
-            return [p.attendance_date ? fmtDate(p.attendance_date, 'medium') : '', p.section || '', p.taker_name || '', p.member_count || 0,
+            return [p.attendance_date ? fmtDate(p.attendance_date, 'medium') : '', p.display_label || p.section || '', p.taker_name || '', p.member_count || 0,
                 p.present_count || 0, p.late_count || 0, p.absent_count || 0, p.excused_count || 0,
                 p.status_label || p.status || '', fmtDateTime(p.updated_at)];
         });
@@ -3091,23 +3122,6 @@
         });
     }
 
-    function loadSubSectionOptions() {
-        var sel = $('mzSubSection');
-        if (!sel || sel.dataset.loaded) return;
-        apiGet('action=sections').then(function (d) {
-            var items = (d && d.items) || [];
-            items.forEach(function (x) {
-                var name = x.section || x.name;
-                if (!name) return;
-                var opt = document.createElement('option');
-                opt.value = name;
-                opt.textContent = name + (x.members != null ? ' (' + x.members + ')' : '');
-                sel.appendChild(opt);
-            });
-            sel.dataset.loaded = '1';
-        }).catch(function () { /* filter stays optional */ });
-    }
-
     // Phase 3: per-packet history list (EC timestamps come from the server).
     function packetHistoryHtml(events) {
         events = events || [];
@@ -3130,7 +3144,7 @@
             $('mzRvId').value = p.id;
             $('mzRvMeta').innerHTML =
                 '<span class="badge badge-info">' + fmtDate(p.attendance_date) + '</span>' +
-                '<span class="badge badge-active amharic">' + esc(p.section) + '</span>' +
+                '<span class="badge badge-active amharic">' + esc(p.display_label || p.section) + '</span>' +
                 '<span class="text-dim">by ' + esc(p.taker_name || '—') + '</span>' +
                 statusChip(p.status) +
                 // Phase 3: an approved packet can be reopened / rejected with a
@@ -3187,7 +3201,7 @@
         apiGet('action=submission_detail&id=' + encodeURIComponent(id)).then(function (d) {
             if (d.status !== 'success' || !d.item) { window.toast(d.message || 'Unable to load the packet.', 'e'); return; }
             var p = d.item;
-            $('mzPacketTitle').innerHTML = '<i class="fa-solid fa-list-check"></i> ' + esc(p.section) + ' — ' + fmtDate(p.attendance_date);
+            $('mzPacketTitle').innerHTML = '<i class="fa-solid fa-list-check"></i> ' + esc(p.display_label || p.section) + ' — ' + fmtDate(p.attendance_date);
             $('mzPacketMeta').innerHTML =
                 statusChip(p.status) +
                 '<span class="text-dim">by ' + esc(p.taker_name || '—') + '</span>' +
