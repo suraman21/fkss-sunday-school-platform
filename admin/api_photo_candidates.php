@@ -112,9 +112,11 @@ function pendingCandidates(mysqli $conn): array {
     $res = $conn->query($sql);
     $items = [];
     while ($res && ($row = $res->fetch_assoc())) {
-        $photoR2 = \App\Services\MemberPhotoMediaService::publicUrl((string)($row['stored_path'] ?? ''));
+        // Photo-review cards are ~120px; the @640 ladder step keeps faces
+        // sharp at any DPR for a fraction of the original bytes.
+        $photoR2 = \App\Services\MemberPhotoMediaService::publicUrlSized((string)($row['stored_path'] ?? ''), 640);
         $currentR2 = $row['current_path']
-            ? \App\Services\MemberPhotoMediaService::publicUrl((string)$row['current_path'])
+            ? \App\Services\MemberPhotoMediaService::publicUrlSized((string)$row['current_path'], 640)
             : '';
         $items[] = [
             'id' => (int)$row['id'],

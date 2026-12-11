@@ -12,6 +12,7 @@ import '../attendance_warnings/attendance_warning_widgets.dart';
 import '../attendance_warnings/attendance_warnings_screen.dart';
 import 'member_photo_capture_screen.dart' hide AppTheme;
 import 'photo_batch_capture_screen.dart';
+import '../../widgets/member_avatar.dart';
 
 class MemberDetailScreen extends StatefulWidget {
   final int memberId;
@@ -358,16 +359,16 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
-            CircleAvatar(
+            // Telegram-style avatar: @320 ladder copy over the
+            // letter-initial (which survives every photo failure).
+            MemberAvatar(
+              photoUrl: _member?['photo_url'] is String
+                  ? _member!['photo_url'] as String
+                  : null,
               radius: 36,
+              letter: (_member?['student_name'] ?? '?')[0].toUpperCase(),
               backgroundColor: AppTheme.primary.withOpacity(0.15),
-              child: Text(
-                (_member?['student_name'] ?? '?')[0].toUpperCase(),
-                style: const TextStyle(
-                    color: AppTheme.primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 28),
-              ),
+              letterColor: AppTheme.primary,
             ),
             const SizedBox(height: 12),
             Text(

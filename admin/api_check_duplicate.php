@@ -78,7 +78,9 @@ try {
 foreach ($matches as &$match) {
     if (!empty($match['student_photo_path'])) {
         $path = ltrim((string)$match['student_photo_path'], '/');
-        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        // Telegram-style: the small duplicate-warning card renders the
+        // @160 ladder step instead of the original photo (zero JS change).
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrlSized($path, 160);
         if ($r2 !== '') {
             $match['student_photo_path'] = $r2;
         } elseif (!preg_match('#^https?://#i', $path) && str_starts_with($path, 'uploads/')) {

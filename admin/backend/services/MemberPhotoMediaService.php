@@ -52,6 +52,23 @@ final class MemberPhotoMediaService
     /** R2 key prefix for guardian photos (private namespace, no public read). */
     public const GUARDIAN_KEY_PREFIX = 'members/guardian_photos/';
 
+    /**
+     * Telegram-style square-crop ladder — the exact a/b/c/d avatar sizes
+     * Telegram's servers keep (160/320/640/1280). Every display slot
+     * picks the smallest copy that fits; only print/ID-card surfaces use
+     * the original full-resolution file.
+     */
+    public const RENDITION_SIZES = [160, 320, 640, 1280];
+
+    /** WebP quality for renditions (Telegram re-encodes at JPEG q80). */
+    public const RENDITION_QUALITY = 78;
+
+    /**
+     * Photos are content-addressed (random hex names), so every object
+     * may be cached forever by browsers and the CDN edge.
+     */
+    public const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+
     // ── configuration (fallback-safe, same constants as audio) ──
     private static function cfg(string $name): string
     {
@@ -141,17 +158,202 @@ final class MemberPhotoMediaService
     }
 
     /**
+     * R2/local key of a ladder rendition for a stored photo path:
+     *   uploads/members/photos/abc.jpg + 160
+     *     → uploads/members/photos/abc@160.webp
+     *   private://members/guardian_photos/abc.jpg + 320
+     *     → members/guardian_photos/abc@320.webp
+     * Empty when the path is not a photo or the size is not on the ladder.
+     */
+    public static function renditionKey(string $storedPath, int $size): string
+    {
+        if (!in_array($size, self::RENDITION_SIZES, true)) {
+            return '';
+        }
+        $key = self::keyFor($storedPath);
+        if ($key === '') {
+            return '';
+        }
+        $dot = strrpos($key, '.');
+        if ($dot === false || $dot === 0) {
+            return '';
+        }
+        return substr($key, 0, $dot) . '@' . $size . '.webp';
+    }
+
+    /**
+     * Public CDN URL for a ladder rendition. Guardian renditions are
+     * NEVER public — they are served only through member_file.php,
+     * exactly like the originals. Empty when R2 is not configured;
+     * callers then fall back to the original-size URL.
+     */
+    public static function publicUrlSized(?string $storedPath, int $size): string
+    {
+        if ($storedPath === null || $storedPath === '' || !self::isConfigured()) {
+            return '';
+        }
+        $key = self::renditionKey($storedPath, $size);
+        if ($key === '' || strpos($key, self::GUARDIAN_KEY_PREFIX) === 0) {
+            return '';
+        }
+        $base = self::publicBase();
+        if ($base === '') {
+            return '';
+        }
+        return $base . '/' . ltrim($key, '/');
+    }
+
+    /**
+     * Generate the square-crop WebP ladder for one stored photo from its
+     * local source bytes (Telegram's server-side resize, done with GD).
+     *
+     * - Center-crops to a square, never upscales (Telegram: smaller
+     *   photos are never enlarged — a rendition keeps the source size
+     *   when the source is smaller than the ladder step).
+     * - Writes to R2 when configured, otherwise next to the local file.
+     * - FAIL-SOFT by design: returns the list of sizes actually written;
+     *   an empty list never fails the upload that triggered it — display
+     *   falls back to the original URL.
+     * - Only runs when the caller passes sizes that do not exist yet
+     *   ($onlySizes), so re-runs never overwrite (backfill contract).
+     *
+     * @param list<int>|null $onlySizes subset of RENDITION_SIZES
+     * @param bool $deleteSource unlink $sourcePath when done (backfill
+     *                           downloads originals to temp files; upload
+     *                           hooks pass false and own their temp)
+     * @return list<int> sizes written
+     */
+    public static function generateRenditions(string $sourcePath, string $storedPath, ?array $onlySizes = null, bool $deleteSource = false): array
+    {
+        if (!is_file($sourcePath) || !is_readable($sourcePath)) {
+            return [];
+        }
+        $key = self::keyFor($storedPath);
+        if ($key === '') {
+            return [];
+        }
+        if (!extension_loaded('gd')) {
+            error_log('MemberPhotoMediaService: GD unavailable; skipping photo renditions.');
+            return [];
+        }
+        $mime = '';
+        if (class_exists('finfo')) {
+            $mime = strtolower((string)(new \finfo(FILEINFO_MIME_TYPE))->file($sourcePath));
+        }
+        $img = null;
+        switch ($mime) {
+            case 'image/jpeg': $img = function_exists('imagecreatefromjpeg') ? @imagecreatefromjpeg($sourcePath) : null; break;
+            case 'image/png':  $img = function_exists('imagecreatefrompng') ? @imagecreatefrompng($sourcePath) : null; break;
+            case 'image/gif':  $img = function_exists('imagecreatefromgif') ? @imagecreatefromgif($sourcePath) : null; break;
+            case 'image/webp': $img = function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : null; break;
+            case 'image/bmp':
+            case 'image/x-ms-bmp': $img = function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($sourcePath) : null; break;
+        }
+        if (!($img instanceof \GdImage)) {
+            return [];
+        }
+        $sw = imagesx($img);
+        $sh = imagesy($img);
+        $side = min($sw, $sh);
+        if ($side < 8) {
+            imagedestroy($img);
+            return [];
+        }
+        $sx = intdiv($sw - $side, 2);
+        $sy = intdiv($sh - $side, 2);
+        $sizes = $onlySizes === null
+            ? self::RENDITION_SIZES
+            : array_values(array_intersect($onlySizes, self::RENDITION_SIZES));
+
+        $written = [];
+        foreach ($sizes as $size) {
+            // Never upscale: a small source keeps its own dimension.
+            $target = min((int)$size, $side);
+            if ($target < 8) {
+                continue;
+            }
+            $canvas = imagecreatetruecolor($target, $target);
+            if (!($canvas instanceof \GdImage)) {
+                continue;
+            }
+            imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
+            imagecopyresampled($canvas, $img, 0, 0, $sx, $sy, $target, $target, $side, $side);
+
+            if (self::isConfigured()) {
+                $rKey = self::renditionKey($storedPath, (int)$size);
+                $tmp = tempnam(sys_get_temp_dir(), 'mrend_');
+                $ok = false;
+                if ($tmp !== false && @imageewebp($canvas, $tmp, self::RENDITION_QUALITY)) {
+                    $len = (int)@filesize($tmp);
+                    $url = self::presign('PUT', $rKey, 900, [
+                        'content-type' => 'image/webp',
+                        'content-length' => (string)$len,
+                        'cache-control' => self::IMMUTABLE_CACHE,
+                    ]);
+                    $ok = $len > 0 && self::putFile($url, $tmp, 'image/webp', $len);
+                }
+                if ($tmp !== false) {
+                    @unlink($tmp);
+                }
+                if ($ok) {
+                    $written[] = (int)$size;
+                }
+            } else {
+                $local = self::localRenditionPath($storedPath, (int)$size);
+                if ($local !== null && @imageewebp($canvas, $local, self::RENDITION_QUALITY)) {
+                    @chmod($local, 0644);
+                    $written[] = (int)$size;
+                }
+            }
+            imagedestroy($canvas);
+        }
+        imagedestroy($img);
+        if ($deleteSource && is_file($sourcePath)) {
+            @unlink($sourcePath);
+        }
+        return $written;
+    }
+
+    /** Local-disk target for a rendition when R2 is not configured. */
+    private static function localRenditionPath(string $storedPath, int $size): ?string
+    {
+        $dot = strrpos($storedPath, '.');
+        if ($dot === false || $dot === 0) {
+            return null;
+        }
+        $stem = substr($storedPath, 0, $dot) . '@' . $size . '.webp';
+        if (strpos($storedPath, self::GUARDIAN_URI_PREFIX) === 0) {
+            $privateRoot = (defined('MEMBER_PRIVATE_STORAGE_PATH') && MEMBER_PRIVATE_STORAGE_PATH !== '')
+                ? rtrim(MEMBER_PRIVATE_STORAGE_PATH, '/\\') . '/members'
+                : (defined('ROOT_PATH') ? dirname(ROOT_PATH) . '/ssms_private/members' : null);
+            if ($privateRoot === null) {
+                return null;
+            }
+            return $privateRoot . '/guardian_photos/' . basename($stem);
+        }
+        if (strpos($storedPath, self::PUBLIC_PHOTO_PREFIX) === 0
+            || strpos($storedPath, 'admin/' . self::PUBLIC_PHOTO_PREFIX) === 0) {
+            $admin = defined('ADMIN_PATH') ? ADMIN_PATH : dirname(__DIR__, 2);
+            return $admin . '/uploads/members/photos/' . basename($stem);
+        }
+        return null;
+    }
+
+    /**
      * Short-lived signed GET against the R2 S3 API endpoint — used by
      * member_file.php to hand a guardian photo to an authenticated
      * browser without proxying the bytes through PHP.
      */
     public static function signedGetUrl(string $storedPath, int $expiresSeconds = 300): string
     {
-        if (!self::isConfigured()) {
-            return '';
-        }
         $key = self::keyFor($storedPath);
-        if ($key === '') {
+        return self::signedGetKey($key, $expiresSeconds);
+    }
+
+    /** Sign a GET for an exact object key (ladder renditions sign by key). */
+    public static function signedGetKey(string $key, int $expiresSeconds = 300): string
+    {
+        if ($key === '' || !self::isConfigured()) {
             return '';
         }
         return self::presign('GET', $key, $expiresSeconds);
@@ -174,6 +376,16 @@ final class MemberPhotoMediaService
         $exists = in_array($res['status'], [200, 206], true);
         $size = (int)($res['headers']['content-length'] ?? 0);
         return ['exists' => $exists, 'size' => $size];
+    }
+
+    /** HEAD an exact object key — ladder rendition existence checks. */
+    public static function headKey(string $key): bool
+    {
+        if ($key === '' || !self::isConfigured()) {
+            return false;
+        }
+        $res = self::http('HEAD', self::presign('HEAD', $key, 120));
+        return in_array($res['status'], [200, 206], true);
     }
 
     /**
@@ -277,6 +489,11 @@ final class MemberPhotoMediaService
         if ($contentType === '') {
             $contentType = self::contentTypeForPath($storedPath);
         }
+        // NOTE: cache-control is deliberately NOT part of SignedHeaders —
+        // already-released app versions PUT without it, and a signed
+        // header the client omits breaks their signature. New clients
+        // send the value below as an UNSIGNED extra header; S3/R2 stores
+        // it as object metadata regardless of signing.
         $uploadUrl = self::presign('PUT', $key, 900, [
             'content-type' => $contentType,
             'content-length' => (string)$size,
@@ -288,6 +505,7 @@ final class MemberPhotoMediaService
             'key' => $key,
             'content_type' => $contentType,
             'content_length' => $size,
+            'cache_control' => self::IMMUTABLE_CACHE,
             'expires_in' => 900,
         ];
     }
@@ -474,6 +692,7 @@ final class MemberPhotoMediaService
                     'Expect:',
                     'Content-Type: ' . $contentType,
                     'Content-Length: ' . $size,
+                    'Cache-Control: ' . self::IMMUTABLE_CACHE,
                 ],
                 CURLOPT_TIMEOUT => 120,
                 CURLOPT_CONNECTTIMEOUT => 15,
@@ -489,7 +708,8 @@ final class MemberPhotoMediaService
             'method' => 'PUT',
             'header' => 'Expect:' . "\r\n"
                 . 'Content-Type: ' . $contentType . "\r\n"
-                . 'Content-Length: ' . $size . "\r\n",
+                . 'Content-Length: ' . $size . "\r\n"
+                . 'Cache-Control: ' . self::IMMUTABLE_CACHE . "\r\n",
             'content' => (string)@file_get_contents($localPath),
             'ignore_errors' => true,
             'timeout' => 120,

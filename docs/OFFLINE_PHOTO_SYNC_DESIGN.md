@@ -257,9 +257,29 @@ already uses — so reads stop depending on shared-hosting disk
   `members/guardian_photos/{name}`. No row is ever rewritten, and every
   legacy display helper (`apiPhotoUrl`, `fixPath`, `view_id_card`,
   Mezmur rosters, `member_file.php`) maps path → CDN URL at render time.
+- **Telegram-style size ladder (§5.3.1a).** Every stored photo gets
+  square-crop WebP renditions at **160 / 320 / 640 / 1280** (Telegram's
+  a/b/c/d avatar sizes) as siblings `{stem}@{n}.webp` under the same
+  key scheme — center-crop, never upscaled, generated fail-soft by
+  `MemberPhotoMediaService::generateRenditions()` right after each
+  successful upload (web form, multipart, ZIP airlock, direct-upload
+  confirm) and by the backfill's `--renditions` pass. Every small
+  display slot renders the smallest ladder copy that fits (web:
+  `publicUrlSized()`/`photoSrc()`/`member_file.php?size=`; Flutter:
+  `PhotoUrls.sized()` + `MemberAvatar` with the letter-initial
+  underneath), so a roster of 100 rows fetches ~0.3–0.6 MB on first
+  scroll instead of 5–30 MB, and immutable caching makes the repeat
+  scroll free. **High resolution is reserved for print and ID cards**:
+  `print_member.php` and `view_id_card.php` keep the original
+  full-resolution file; web fullscreen zoom uses @1280. All photo PUTs
+  (server-side and presigned mobile uploads) carry
+  `Cache-Control: public, max-age=31536000, immutable` — photo names
+  are content-addressed random hex, so the header is always safe.
 - **Guardian photos stay private**: `member_file.php` answers with a
   short-lived signed GET (HEAD-checked, local streaming fallback).
-  Documents stay on local disk — only photos moved.
+  `?size=160|320|640|1280` (allowlisted ints only) serves a guardian
+  rendition the same signed way, falling back to the original when the
+  step is missing. Documents stay on local disk — only photos moved.
 - **Upload transport.** New app versions call
   `POST /members/{id}/photo_presign` (server validates member/field/
   sha/size and returns a signed PUT URL + `path`), `PUT` the bytes
@@ -272,7 +292,9 @@ already uses — so reads stop depending on shared-hosting disk
   the multipart route).
 - **Backfill**: `scripts/backfill_member_photos_r2.php` copies existing
   photos under the same keys (HEAD-before-PUT, re-runnable, never
-  deletes local files or rows) — see [OPERATIONS.md §2.5](OPERATIONS.md#25-member-photos-on-cloudflare-r2-backfill-beforeafter-deploy).
+  deletes local files or rows); `--renditions` additionally generates
+  any missing ladder steps (local originals first, then a temp download
+  of R2-only originals) — see [OPERATIONS.md §2.5](OPERATIONS.md#25-member-photos-on-cloudflare-r2-backfill-beforeafter-deploy).
 
 ### 5.4 Back-of-the-envelope capacity
 

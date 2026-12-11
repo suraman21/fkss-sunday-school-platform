@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../services/photo_capture_service.dart';
+import '../../widgets/member_avatar.dart';
 import '../../services/photo_outbox_models.dart';
 import '../../services/photo_outbox_service.dart';
 import 'photo_camera_screen.dart';
@@ -392,11 +393,21 @@ class _ExistingPhotoBox extends StatelessWidget {
         errorBuilder: (_, __, ___) => _emptyPhoto(),
       );
     } else if (photoUrl != null && photoUrl!.isNotEmpty) {
+      // Telegram-style: preview the @640 ladder copy (this box is
+      // 184×230 logical — ~700 device px tall), and fall back to the
+      // original URL if that ladder step is missing (never worse than
+      // before), then to the empty state.
+      final ladderUrl = PhotoUrls.sized(photoUrl, 640) ?? photoUrl!;
       image = Image.network(
-        photoUrl!,
+        ladderUrl,
         headers: headers,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _emptyPhoto(),
+        errorBuilder: (_, __, ___) => Image.network(
+          photoUrl!,
+          headers: headers,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _emptyPhoto(),
+        ),
       );
     } else {
       image = _emptyPhoto();

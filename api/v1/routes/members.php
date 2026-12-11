@@ -783,6 +783,7 @@ if ($method === 'POST' && is_int($id) && $sub === 'photo_presign') {
         'path' => $webPath,
         'content_type' => $ticket['content_type'],
         'content_length' => $ticket['content_length'],
+        'cache_control' => $ticket['cache_control'] ?? null,
         'expires_in' => $ticket['expires_in'],
         'replayed' => false,
         'conflict' => false,

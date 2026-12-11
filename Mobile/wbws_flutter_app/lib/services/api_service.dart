@@ -2317,6 +2317,14 @@ class ApiService {
       // Defensive: malformed ticket → use the proven multipart route.
       return uploadMemberPhoto(memberId: memberId, payload: payload);
     }
+    // Telegram-style immutable caching: the ladder/original object may
+    // be fetched forever. Sent UNSIGNED (the signed set is content-type
+    // + content-length only) so older tickets without this field still
+    // PUT fine; R2 stores it as object metadata.
+    const immutableCache =
+        'public, max-age=31536000, immutable';
+    final cacheControl =
+        (pData['cache_control'] as String?) ?? immutableCache;
 
     // PUT the bytes straight to R2. No Authorization header — the signed
     // URL IS the credential; Content-Type must match the signed value.
@@ -2324,7 +2332,10 @@ class ApiService {
       final put = await http
           .put(
             Uri.parse(uploadUrl),
-            headers: <String, String>{'Content-Type': contentType},
+            headers: <String, String>{
+              'Content-Type': contentType,
+              'Cache-Control': cacheControl,
+            },
             body: bytes,
           )
           .timeout(Duration(seconds: payload.timeoutSeconds));

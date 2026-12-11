@@ -45,8 +45,26 @@ if (!function_exists('isPDF')) {
     }
 }
 if (!function_exists('memberFileUrl')) {
-    function memberFileUrl($memberId, $field) {
-        return '/admin/member_file.php?member_id=' . (int)$memberId . '&field=' . rawurlencode($field);
+    function memberFileUrl($memberId, $field, $size = null) {
+        $url = '/admin/member_file.php?member_id=' . (int)$memberId . '&field=' . rawurlencode($field);
+        if ($size !== null) {
+            $url .= '&size=' . (int)$size;
+        }
+        return $url;
+    }
+}
+
+if (!function_exists('photoSrc')) {
+    /**
+     * Small-display src for a member photo: the Telegram-style ladder
+     * step (@160/@320/@640/@1280) when R2 serves it, the original path
+     * otherwise (local mode). Fullscreen/zoom clicks pass 1280; print
+     * and ID-card surfaces never use this helper — they keep the
+     * original full-resolution file.
+     */
+    function photoSrc($storedPath, $size) {
+        $sized = \App\Services\MemberPhotoMediaService::publicUrlSized((string)$storedPath, (int)$size);
+        return $sized !== '' ? $sized : fixPath($storedPath);
     }
 }
 if (!function_exists('field')) { 
@@ -921,9 +939,9 @@ $mmRoles = [
     <div class="mm-hero">
         <div class="mm-hero-row">
             <div class="mm-photo-stack">
-                <div class="mm-photo" title="Student photo" onclick="openDocFullscreen('<?= fixPath($m['student_photo_path']) ?>')">
+                <div class="mm-photo" title="Student photo" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
                     <?php if (!empty($m['student_photo_path'])): ?>
-                        <img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
+                        <img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user"></i>
                     <?php endif; ?>
@@ -932,7 +950,7 @@ $mmRoles = [
                 <?php if (!empty($m['guardian_photo_path']) || !empty($m['guardian_name'])): ?>
                 <div class="mm-photo guard" title="Guardian photo" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                     <?php if (!empty($m['guardian_photo_path'])): ?>
-                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
+                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user-group" style="font-size:22px;"></i>
                     <?php endif; ?>
@@ -1267,9 +1285,9 @@ $mmRoles = [
                         <div class="mm-card-body">
                             <div class="mm-photos">
                                 <div class="mm-photo-wrap">
-                                    <div class="ph" onclick="openDocFullscreen('<?= fixPath($m['student_photo_path']) ?>')">
+                                    <div class="ph" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
                                         <?php if (!empty($m['student_photo_path'])): ?>
-                                            <img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
+                                            <img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
                                             <div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div>
@@ -1280,7 +1298,7 @@ $mmRoles = [
                                 <div class="mm-photo-wrap">
                                     <div class="ph" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                                         <?php if (!empty($m['guardian_photo_path'])): ?>
-                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
+                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
                                             <div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div>
@@ -1635,7 +1653,7 @@ $mmRoles = [
                                 <div class="mm-photos">
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
+                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" loading="lazy" decoding="async">
                                             <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Student</div>
@@ -1643,7 +1661,7 @@ $mmRoles = [
                                     </div>
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
+                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" loading="lazy" decoding="async">
                                             <?php else: ?><div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Guardian</div>

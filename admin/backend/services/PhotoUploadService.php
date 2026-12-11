@@ -294,6 +294,16 @@ final class PhotoUploadService
 
             if ($ownedTransaction) $conn->commit();
 
+            // Telegram-style square-crop ladder (160/320/640/1280) — same
+            // trigger as the original store. FAIL-SOFT: a rendition failure
+            // must never fail an upload whose bytes already committed.
+            if ($field === 'student_photo' || $field === 'guardian_photo') {
+                MemberPhotoMediaService::generateRenditions(
+                    ($storedOnR2 && is_file($tmp)) ? $tmp : $targetPath,
+                    $webPath
+                );
+            }
+
             return [
                 'ok' => true, 'status' => 200,
                 'replayed' => false,
@@ -516,6 +526,12 @@ final class PhotoUploadService
             }
 
             $conn->commit();
+            if ($field === 'student_photo' || $field === 'guardian_photo') {
+                MemberPhotoMediaService::generateRenditions(
+                    is_file($path) ? $path : $targetPath,
+                    $webPath
+                );
+            }
             return ['ok'=>true,'status'=>200,'replayed'=>false,'conflict'=>$isConflict,
                 'path'=>$webPath,'receipt_id'=>$receiptId,'error'=>null,'code'=>null];
         } catch (\Throwable $e) {
