@@ -120,7 +120,13 @@ bucket configured by the existing `MEZMUR_MEDIA_*` values in
 `.fkss_env.php` (see `env.example.php`); documents stay on local disk.
 The backfill script is additive and re-runnable: it HEAD-checks each
 object and uploads only what is missing, never overwrites, never deletes
-local files, and never touches the database.
+local files, and never touches the database. With `--renditions` it also
+ensures every photo has its Telegram-style square-crop WebP siblings
+`{stem}@160/320/640/1280.webp` (each HEAD-checked first, existing
+renditions never overwritten; generated from the local original, or from
+a temporary download of the original for photos that exist only on R2 —
+the temp file is removed by the service, the script itself never
+deletes anything).
 
 1. **Before the code deploy** (so no request maps a path to a missing
    object): on the server, from the repository root —
@@ -131,6 +137,13 @@ local files, and never touches the database.
 3. **After the deploy**, run the script again — photos uploaded by the
    old code between step 1 and the deploy are picked up; already-copied
    objects are skipped.
+4. **Ladder renditions** (same deploy window): dry run with
+   `php scripts/backfill_member_photos_r2.php --renditions`, then
+   `php scripts/backfill_member_photos_r2.php --apply --renditions`
+   (re-runnable; `RENDITION FAIL` lines just mean that photo's ladder
+   step is missing and display falls back to the original — re-run to
+   retry). Run it before users notice letter/empty avatars: the ladder
+   is what list/detail screens request.
 
 If `MEZMUR_MEDIA_*` is not configured the script exits without doing
 anything and the whole photo pipeline keeps using local disk exactly as

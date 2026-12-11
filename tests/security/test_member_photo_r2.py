@@ -10,7 +10,11 @@ The contract these pins protect:
   * old app versions keep uploading through the multipart route;
   * guardian photos stay private (signed GET through member_file.php,
     never a public CDN URL);
-  * documents stay on local disk — only photos move.
+  * documents stay on local disk — only photos move;
+  * the Telegram-style square-crop ladder (160/320/640/1280 WebP
+    siblings, immutable cache headers) is generated fail-soft on every
+    upload and backfilled with --renditions; print and ID-card
+    surfaces keep the original full-resolution file.
 """
 from pathlib import Path
 import unittest
@@ -192,6 +196,227 @@ class MemberPhotoR2Tests(unittest.TestCase):
         self.assertIn("Future<ApiResponse> uploadMemberPhoto({", self.api_service)
         self.assertIn("return uploadMemberPhoto(memberId: memberId, payload: payload)", self.api_service)
         self.assertIn("uploadMemberPhotoDirect", self.sync_worker)
+
+
+class TelegramLadderTests(unittest.TestCase):
+    """The Telegram-style size ladder, end to end.
+
+    Telegram's servers keep square-crop avatar copies at 160/320/640/1280
+    and clients always render the smallest copy that fits. These pins
+    hold every half of that pipeline:
+
+      * MemberPhotoMediaService generates {stem}@{n}.webp siblings
+        (center-crop, never upscale, fail-soft) and signs immutable
+        Cache-Control on every photo PUT;
+      * upload paths (web forms, multipart, airlock, direct-upload
+        confirm) call the generator AFTER the store succeeds;
+      * small display slots emit ladder URLs (info_manage photoSrc,
+        duplicate warning @160, candidate review @640, guardian
+        member_file.php?size=);
+      * print_member.php and view_id_card.php NEVER use the ladder —
+        print/ID keep the original full-resolution file;
+      * the backfill gains a re-runnable --renditions pass with the
+        same no-delete / no-query safety pins;
+      * Flutter derives ladder URLs client-side (PhotoUrls.sized) and
+        renders MemberAvatar with the letter-initial underneath.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        def read(relative):
+            return (ROOT / relative).read_text(encoding="utf-8")
+
+        cls.media = read("admin/backend/services/MemberPhotoMediaService.php")
+        cls.photo_upload = read("admin/backend/services/PhotoUploadService.php")
+        cls.member_file_service = read("admin/backend/services/MemberFileService.php")
+        cls.member_file = read("admin/member_file.php")
+        cls.info_manage = read("admin/info_manage_member.php")
+        cls.dup = read("admin/api_check_duplicate.php")
+        cls.candidates = read("admin/api_photo_candidates.php")
+        cls.backfill = read("scripts/backfill_member_photos_r2.php")
+        cls.print_member = read("admin/print_member.php")
+        cls.view_id_card = read("admin/id_cards/view_id_card.php")
+        cls.avatar = read("Mobile/wbws_flutter_app/lib/widgets/member_avatar.dart")
+        cls.member_list_screen = read(
+            "Mobile/wbws_flutter_app/lib/screens/members/member_list_screen.dart"
+        )
+        cls.member_detail_screen = read(
+            "Mobile/wbws_flutter_app/lib/screens/members/member_detail_screen.dart"
+        )
+        cls.capture_screen = read(
+            "Mobile/wbws_flutter_app/lib/screens/members/member_photo_capture_screen.dart"
+        )
+        cls.avatar_test = read(
+            "Mobile/wbws_flutter_app/test/photo_url_sized_test.dart"
+        )
+
+    # ── ladder core ────────────────────────────────────────────────
+
+    def test_ladder_constants_match_telegram_avatar_sizes(self):
+        self.assertIn("RENDITION_SIZES = [160, 320, 640, 1280]", self.media)
+        self.assertIn(
+            "IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'", self.media
+        )
+        self.assertIn("public static function generateRenditions(", self.media)
+        self.assertIn("public static function renditionKey(", self.media)
+        self.assertIn("public static function publicUrlSized(", self.media)
+        self.assertIn("signedGetKey", self.media)
+        self.assertIn("headKey", self.media)
+
+    def test_every_photo_put_is_immutable_cacheable(self):
+        # Server-side PUT (curl + stream contexts) signs Cache-Control.
+        self.assertEqual(
+            2, self.media.count("'Cache-Control: ' . self::IMMUTABLE_CACHE")
+        )
+        # The direct-upload ticket RETURNS the value for the mobile PUT
+        # but must NOT sign it — released APKs PUT without that header
+        # and a signed header they omit would break their signature.
+        self.assertEqual(
+            1, self.media.count("'cache-control' => self::IMMUTABLE_CACHE")
+        )
+        self.assertEqual(
+            1, self.media.count("'cache_control' => self::IMMUTABLE_CACHE")
+        )
+        self.assertIn(
+            "deliberately NOT part of SignedHeaders", self.media
+        )
+        # Route passes it through; mobile sends it UNSIGNED.
+        route = (ROOT / "api/v1/routes/members.php").read_text(encoding="utf-8")
+        self.assertIn("'cache_control' => $ticket['cache_control'] ?? null", route)
+        api_service = (
+            ROOT / "Mobile/wbws_flutter_app/lib/services/api_service.dart"
+        ).read_text(encoding="utf-8")
+        self.assertIn("'Cache-Control': cacheControl", api_service)
+        self.assertIn("'content-type' => $contentType", self.media)
+        self.assertIn("'content-length' => (string)$size", self.media)
+
+    def test_rendition_key_is_a_sibling_of_the_stored_path(self):
+        # uploads/members/photos/abc.jpg + 160 → …/abc@160.webp
+        self.assertIn(". '@' . $size . '.webp'", self.media)
+        # Never public for guardian photos.
+        self.assertIn("strpos($key, self::GUARDIAN_KEY_PREFIX) === 0", self.media)
+
+    # ── upload triggers (fail-soft, after the store succeeded) ─────
+
+    def test_upload_paths_generate_renditions_fail_soft(self):
+        # Web form ingest + ZIP airlock importer.
+        self.assertEqual(
+            2, self.photo_upload.count("MemberPhotoMediaService::generateRenditions(")
+        )
+        self.assertIn("FAIL-SOFT", self.photo_upload)
+        # Multipart path: guardian R2, guardian local, photo R2, photo local.
+        self.assertEqual(
+            4, self.member_file_service.count("MemberPhotoMediaService::generateRenditions(")
+        )
+        # The exact storeFile contract pins stay untouched.
+        self.assertIn(
+            "MemberPhotoMediaService::storeFile($tmp, $webPath, $mime)",
+            self.photo_upload,
+        )
+        self.assertIn(
+            "MemberPhotoMediaService::storeFile($tmp, $publicStored, $mime)",
+            self.member_file_service,
+        )
+
+    # ── display slots use the ladder ───────────────────────────────
+
+    def test_info_manage_small_slots_use_ladder_urls(self):
+        self.assertIn("function photoSrc(", self.info_manage)
+        self.assertIn(
+            "publicUrlSized((string)$storedPath, (int)$size)", self.info_manage
+        )
+        # Guardian display slots ask member_file.php for @160…
+        self.assertEqual(
+            3,
+            self.info_manage.count(
+                "memberFileUrl($m['id'], 'guardian_photo_path', 160)"
+            ),
+        )
+        # …fullscreen zoom clicks keep the original (no size param).
+        self.assertEqual(
+            2, self.info_manage.count("photoSrc($m['student_photo_path'], 1280)")
+        )
+        # Student display boxes render @640.
+        self.assertEqual(
+            3, self.info_manage.count("photoSrc($m['student_photo_path'], 640)")
+        )
+        self.assertGreaterEqual(self.info_manage.count('loading="lazy"'), 3)
+
+    def test_member_file_serves_allowlisted_ladder_steps(self):
+        self.assertIn("$_GET['size']", self.member_file)
+        self.assertIn("RENDITION_SIZES, true", self.member_file)
+        self.assertIn("renditionKey($storedValue, $size)", self.member_file)
+        self.assertIn("headKey($rendKey)", self.member_file)
+        self.assertIn("signedGetKey($rendKey, 300)", self.member_file)
+        self.assertIn("PATHINFO_FILENAME", self.member_file)
+        # Existing privacy contract untouched.
+        self.assertNotIn("$_GET['path']", self.member_file)
+        self.assertIn("signedGetUrl($storedValue, 300)", self.member_file)
+
+    def test_warning_and_review_cards_use_ladder_urls(self):
+        # Duplicate warning card → @160 (zero JS change).
+        self.assertIn("publicUrlSized($path, 160)", self.dup)
+        # Photo-review cards → @640 for both stored and current photo.
+        self.assertIn(
+            "publicUrlSized((string)($row['stored_path'] ?? ''), 640)", self.candidates
+        )
+        self.assertIn(
+            "publicUrlSized((string)$row['current_path'], 640)", self.candidates
+        )
+
+    def test_print_and_id_card_keep_the_original_photo(self):
+        # High resolution is reserved for print/ID only: neither surface
+        # may ever render a ladder rendition.
+        self.assertNotIn("publicUrlSized", self.print_member)
+        self.assertNotIn("publicUrlSized", self.view_id_card)
+        self.assertIn("MemberPhotoMediaService::publicUrl", self.print_member)
+        self.assertIn("MemberPhotoMediaService::publicUrl", self.view_id_card)
+
+    # ── backfill --renditions ──────────────────────────────────────
+
+    def test_backfill_renditions_pass_stays_additive(self):
+        self.assertIn("--renditions", self.backfill)
+        self.assertIn("MemberPhotoMediaService::RENDITION_SIZES", self.backfill)
+        self.assertIn("MemberPhotoMediaService::headKey(", self.backfill)
+        self.assertIn("MemberPhotoMediaService::downloadToFile(", self.backfill)
+        # Local scan + R2-only (no local file) pass.
+        self.assertEqual(
+            2, self.backfill.count("MemberPhotoMediaService::generateRenditions(")
+        )
+        # Safety pins still hold: no deletes, no ad-hoc queries.
+        self.assertNotIn("unlink(", self.backfill)
+        self.assertNotIn("DELETE FROM", self.backfill)
+        self.assertNotIn("->query(", self.backfill)
+        self.assertNotIn("->begin_transaction(", self.backfill)
+
+    # ── Flutter client ─────────────────────────────────────────────
+
+    def test_flutter_derives_ladder_urls_client_side(self):
+        self.assertIn("static String? sized(String? url, int size)", self.avatar)
+        self.assertIn("sizes = [160, 320, 640, 1280]", self.avatar)
+        self.assertIn("@$size.webp", self.avatar)
+        # Decode-at-display-size guard + bounded disk cache.
+        self.assertIn("cacheWidth", self.avatar)
+        self.assertIn("maxEntries", self.avatar)
+        self.assertIn("never an empty box", self.avatar)
+        # Zero new dependencies (lockfile CI pin depends on this).
+        pubspec = (ROOT / "Mobile/wbws_flutter_app/pubspec.yaml").read_text(
+            encoding="utf-8"
+        )
+        for forbidden in ("cached_network_image", "extended_image"):
+            self.assertNotIn(forbidden, pubspec)
+
+    def test_flutter_screens_render_ladder_avatars(self):
+        self.assertIn("MemberAvatar(", self.member_list_screen)
+        self.assertIn("photoUrl: member['photo_url']", self.member_list_screen)
+        self.assertIn("MemberAvatar(", self.member_detail_screen)
+        self.assertIn("radius: 36", self.member_detail_screen)
+        self.assertIn("PhotoUrls.sized(photoUrl, 640)", self.capture_screen)
+        # Capture preview falls back to the original URL before empty.
+        self.assertIn("errorBuilder: (_, __, ___) => Image.network(", self.capture_screen)
+        # The unit test exists and pins the derivation.
+        self.assertIn("PhotoUrls.sized", self.avatar_test)
+        self.assertIn("MemberAvatar.bucketFor", self.avatar_test)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,11 @@ final class MemberFileService
             if ($spec['category'] === 'guardian_photos'
                 && MemberPhotoMediaService::isConfigured()
                 && MemberPhotoMediaService::storeFile($tmp, 'members/guardian_photos/' . $name, $mime)) {
+                // Square-crop ladder for guardian photos too (served via
+                // member_file.php?size=). Fail-soft, before tmp cleanup.
+                MemberPhotoMediaService::generateRenditions(
+                    $tmp, self::PRIVATE_PREFIX . $spec['category'] . '/' . $name
+                );
                 if ($reencodedTmp !== null) @unlink($reencodedTmp);
                 return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
             }
@@ -127,6 +132,11 @@ final class MemberFileService
                 return ['path' => null, 'error' => 'The file could not be saved.'];
             }
             @chmod($target, 0600);
+            if ($spec['category'] === 'guardian_photos') {
+                MemberPhotoMediaService::generateRenditions(
+                    $target, self::PRIVATE_PREFIX . $spec['category'] . '/' . $name
+                );
+            }
             if ($reencodedTmp !== null) @unlink($reencodedTmp);
             return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
         }
@@ -138,6 +148,10 @@ final class MemberFileService
             if (!MemberPhotoMediaService::storeFile($tmp, $publicStored, $mime)) {
                 if ($reencodedTmp !== null) @unlink($reencodedTmp);
                 return ['path' => null, 'error' => 'Cloud storage is unavailable. Please try again.'];
+            }
+            // Square-crop ladder — fail-soft, before tmp cleanup.
+            if ($spec['category'] === 'photos') {
+                MemberPhotoMediaService::generateRenditions($tmp, $publicStored);
             }
             if ($reencodedTmp !== null) @unlink($reencodedTmp);
             return ['path' => $publicStored, 'error' => null];
@@ -156,6 +170,9 @@ final class MemberFileService
             return ['path' => null, 'error' => 'The photo could not be saved.'];
         }
         @chmod($target, 0644);
+        if ($spec['category'] === 'photos') {
+            MemberPhotoMediaService::generateRenditions($target, $publicStored);
+        }
         if ($reencodedTmp !== null) @unlink($reencodedTmp);
         return ['path' => 'uploads/members/' . $spec['category'] . '/' . $name, 'error' => null];
     }

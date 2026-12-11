@@ -18,6 +18,7 @@ import '../../services/photo_outbox_models.dart';
 import '../../services/photo_sync_worker.dart';
 import 'photo_sync_panel.dart';
 import 'photo_batch_capture_screen.dart';
+import '../../widgets/member_avatar.dart';
 
 class MemberListScreen extends StatefulWidget {
   const MemberListScreen({super.key});
@@ -693,14 +694,16 @@ class _MemberListScreenState extends State<MemberListScreen>
       ),
       child: Row(
         children: [
-          CircleAvatar(
+          // Telegram-style avatar: letter-initial underneath (instant,
+          // never an empty box) with the @160 ladder copy on top.
+          MemberAvatar(
+            photoUrl: member['photo_url'] is String
+                ? member['photo_url'] as String
+                : null,
             radius: 21,
+            letter: initial,
             backgroundColor: _avatarBg,
-            child: Text(initial,
-                style: const TextStyle(
-                    color: AppTheme.primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 15)),
+            letterColor: AppTheme.primary,
           ),
           const SizedBox(width: 12),
           Expanded(
