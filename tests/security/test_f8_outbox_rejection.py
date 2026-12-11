@@ -100,13 +100,14 @@ class F8ServerCodes(unittest.TestCase):
 
     def test_mezmur_lock_and_domain_rejection(self):
         # sql/109 added a SECOND write path (POST /mezmur/class-sheet)
-        # beside the legacy POST /mezmur/sheet. Both are offline-drainable
-        # and both must stay machine-rejectable, exactly like attendance's
-        # save + submit pair above: a taker must never see a 409 that the
-        # outbox cannot classify.
+        # beside the legacy POST /mezmur/sheet, and the legacy whole-day
+        # save (no section) now guards the date too — all three are
+        # offline-drainable and all must stay machine-rejectable, exactly
+        # like attendance's save + submit pair above: a taker must never
+        # see a 409 that the outbox cannot classify.
         self.assertEqual(
-            self.mez.count("['code' => 'ALREADY_SUBMITTED']"), 2,
-            'section sheet + class sheet locks must both be machine-rejectable')
+            self.mez.count("['code' => 'ALREADY_SUBMITTED']"), 3,
+            'section + class + whole-day locks must all be machine-rejectable')
         self.assertEqual(
             self.mez.count("['code' => 'WORKFLOW_REJECTED']"), 2,
             'both write paths must code their DomainException rejection')

@@ -68,6 +68,16 @@ use App\Services\MezmurArtService;
 if (!function_exists('mezmurDomainReject')) {
     function mezmurDomainReject(\DomainException $error, int $code, array $extra = []): void
     {
+        // Class-year faults are CONFIGURATION, not ordinary domain
+        // refusals: the exception message carries the diagnostic (row
+        // counts, driver text) which must only ever be logged. The client
+        // gets the fixed remedy sentence and the machine reason code —
+        // the same contract the POST /class-sheet and GET /classes
+        // handlers already implement (BUG-3).
+        if ($error instanceof \App\Services\MezmurClassYearUnavailable) {
+            error_log('[mezmur] class year unavailable: ' . $error->getDiagnostic());
+            err($error->clientMessage(), 409, ['code' => $error->getReason()]);
+        }
         $message = $error->getMessage();
         err($message, $code, $extra);
     }
@@ -203,10 +213,13 @@ try {
         if (!is_array($records) || $records === []) err('records array is required.');
         if (count($records) > 500000) err('Sheet is too large.');
 
-        apiIdempotencyBegin((int)$auth['uid'], (string)($input['client_op_id'] ?? ''));
+        // Rate limit FIRST: a 429 must not leave an idempotency
+        // reservation behind, or the client's retry gets 409 "still
+        // processing" instead of a clean re-attempt (OBS-10).
         if (isApiRateLimited('mezmur_sheet_save', 30)) {
             err('Too many sheet saves. Please wait a moment.', 429);
         }
+        apiIdempotencyBegin((int)$auth['uid'], (string)($input['client_op_id'] ?? ''));
 
         try {
             $year = \App\Services\MezmurClassService::currentYear($conn);
@@ -325,10 +338,13 @@ try {
         if (!is_array($records) || $records === []) err('records array is required.');
         if (count($records) > 500000) err('Sheet is too large.');
 
-        apiIdempotencyBegin((int)$auth['uid'], (string)($input['client_op_id'] ?? ''));
+        // Rate limit FIRST: a 429 must not leave an idempotency
+        // reservation behind, or the client's retry gets 409 "still
+        // processing" instead of a clean re-attempt (OBS-10).
         if (isApiRateLimited('mezmur_sheet_save', 30)) {
             err('Too many sheet saves. Please wait a moment.', 429);
         }
+        apiIdempotencyBegin((int)$auth['uid'], (string)($input['client_op_id'] ?? ''));
 
         // Section-scoped save + submission packet (teacher-clone).
         if ($section !== '') {
@@ -390,7 +406,14 @@ try {
             ]);
         }
 
-        // Legacy date-only save (older clients).
+        // Legacy date-only save (older clients). Whole-day write across
+        // every section — refuse when EITHER axis is locked for this date,
+        // or an old client could wipe marks a reviewer already decided.
+        if (!MezmurSubmissionService::staffCanOverride($auth)
+            && MezmurSubmissionService::dateLocked($conn, $date)) {
+            err('This attendance is already submitted. Only administrators can change it.', 409,
+                ['code' => 'ALREADY_SUBMITTED']);
+        }
         $summary = MezmurAttendanceService::saveSheet($conn, $date, $records, (int)$auth['uid']);
         if (class_exists('\\App\\Services\\AttendanceWarningService')) {
             \App\Services\AttendanceWarningService::safeEvaluateMany(
@@ -870,6 +893,9 @@ try {
             'from'     => (string)($_GET['from'] ?? ''),
             'to'       => (string)($_GET['to'] ?? ''),
             'section'  => (string)($_GET['section'] ?? ''),
+            // sql/109: the class filter travels with the section one,
+            // matching the web inbox (listPackets understands both).
+            'class_id' => (string)($_GET['class_id'] ?? ''),
             'page'     => $_GET['page'] ?? 1,
             'per_page' => $_GET['per_page'] ?? 50,
         ]);

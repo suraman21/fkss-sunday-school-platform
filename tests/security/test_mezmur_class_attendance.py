@@ -266,7 +266,9 @@ class ClassPacketContract(unittest.TestCase):
         """Every class-keyed read must assert class_key_lock = 1."""
         for method in ("classPacketStatus", "classReview", "upsertClassPacket"):
             i = self.body.index("function " + method)
-            chunk = self.body[i:i + 2500]
+            # 4000: upsertClassPacket grew BUG-4/BUG-5 guards ahead of its
+            # UPDATE; the filter itself is unchanged.
+            chunk = self.body[i:i + 4000]
             self.assertIn(
                 "class_key_lock = 1", chunk,
                 method + " must filter on class_key_lock = 1 so a legacy section "

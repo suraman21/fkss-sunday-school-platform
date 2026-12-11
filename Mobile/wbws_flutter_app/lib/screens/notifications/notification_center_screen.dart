@@ -406,10 +406,17 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen>
     if (sheet != null) {
       final date = sheet['date'] as String;
       if (sheet['department'] == 'mezmur') {
+        // sql/109: when the payload carries the class id, resolve by id
+        // (survives renames; 0 names the Unassigned bucket exactly).
+        // Older payloads fall back to the stored section/class NAME.
+        final section = (sheet['section'] as String);
+        final initial = sheet['hasClassId'] == true
+            ? '${sheet['classId']}'
+            : (section.isEmpty ? null : section);
         Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => MezmurAttendanceScreen(
                 initialDate: date.isEmpty ? null : date,
-                initialSection: (sheet['section'] as String).isEmpty ? null : sheet['section'] as String)));
+                initialSection: initial)));
       } else {
         final classId = sheet['classId'] as int;
         Navigator.of(context).push(MaterialPageRoute(

@@ -458,6 +458,56 @@ final class MezmurClassService
         return $out;
     }
 
+    /**
+     * Members who were enrolled in this class during $yearId but are NOT
+     * on the active roster now — the backdated-sheet view (BUG-7).
+     *
+     * The marks table has no class column, so "was on this sheet" can only
+     * mean "held an enrolment in this class in the packet's year". They are
+     * returned READ-ONLY: the write roster stays the active one, so a
+     * transferred member can be SEEN on the historical sheet without two
+     * sheets fighting over the same mark.
+     *
+     * @return list<array<string,mixed>> roster-shaped rows, active members excluded
+     */
+    public static function formerRoster(\mysqli $conn, int $classId, int $yearId, array $excludeIds = []): array
+    {
+        if ($classId <= 0 || $yearId <= 0) {
+            return [];
+        }
+        $photo = self::photoSelectExpr($conn);
+        $excl = DepartmentStatusService::exclusionSql($conn, 'mezmur', 'm.id', null);
+        $stmt = $conn->prepare(
+            "SELECT m.id, m.member_code, m.student_name, m.father_name, $photo
+               FROM members m
+               JOIN class_enrollments ce
+                 ON ce.member_id = m.id
+                AND ce.academic_year_id = ?
+                AND ce.class_id = ?
+              WHERE m.status = 'active'{$excl}
+              ORDER BY m.student_name, m.father_name"
+        );
+        if (!$stmt) {
+            return [];
+        }
+        $stmt->bind_param('ii', $yearId, $classId);
+        $stmt->execute();
+        $r = $stmt->get_result();
+        $exclude = array_flip(array_map('intval', $excludeIds));
+        $rows = [];
+        while ($row = $r->fetch_assoc()) {
+            $id = (int)$row['id'];
+            if (isset($exclude[$id])) {
+                continue; // still actively enrolled -> already on the roster
+            }
+            $row['id'] = $id;
+            $row['outside_roster'] = true;
+            $rows[] = $row;
+        }
+        $stmt->close();
+        return $rows;
+    }
+
     // ── identity helpers ─────────────────────────────────────────
 
     /**

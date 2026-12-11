@@ -199,7 +199,7 @@ final class MezmurSubmissionService
             if (!$stmt) {
                 return null;
             }
-            $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+            $stmt->bind_param('siiii', $date, $yearId, $isUnassigned, $classParam, $classParam);
             $stmt->execute();
             $row = $stmt->get_result()->fetch_assoc();
             $stmt->close();
@@ -267,7 +267,7 @@ final class MezmurSubmissionService
             if (!$stmt) {
                 return null;
             }
-            $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+            $stmt->bind_param('siiii', $date, $yearId, $isUnassigned, $classParam, $classParam);
             $stmt->execute();
             $row = $stmt->get_result()->fetch_assoc();
             $stmt->close();
@@ -284,6 +284,75 @@ final class MezmurSubmissionService
         ];
     }
 
+    /**
+     * A LOCKED (submitted/approved/rejected) CLASS packet exists for this
+     * date (BUG-4): the section axis must not write into a date the class
+     * workflow has already handed to review — the two axes share one marks
+     * table, and a section complete-save deletes by section expression.
+     */
+    public static function classLockedForDate(\mysqli $conn, string $date): bool
+    {
+        if (!self::validDate($date)) {
+            return false;
+        }
+        try {
+            $stmt = $conn->prepare(
+                "SELECT 1 FROM mezmur_submissions
+                  WHERE attendance_date = ? AND class_key_lock = 1
+                    AND status IN ('submitted','approved','rejected')
+                  LIMIT 1"
+            );
+            if (!$stmt) {
+                return false;
+            }
+            $stmt->bind_param('s', $date);
+            $stmt->execute();
+            $has = (bool)$stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            return $has;
+        } catch (\Throwable $e) {
+            // sql/109 not applied yet -> no class packets can exist.
+            return false;
+        }
+    }
+
+    /**
+     * A LOCKED LEGACY section packet exists for this date (BUG-4): the
+     * class axis must not silently rewrite marks a reviewer already
+     * decided, unless an admin writes through with force.
+     */
+    public static function sectionLockedForDate(\mysqli $conn, string $date): bool
+    {
+        if (!self::validDate($date)) {
+            return false;
+        }
+        try {
+            $stmt = $conn->prepare(
+                "SELECT 1 FROM mezmur_submissions
+                  WHERE attendance_date = ? AND class_key_lock IS NULL
+                    AND status IN ('submitted','approved','rejected')
+                  LIMIT 1"
+            );
+            if (!$stmt) {
+                return false;
+            }
+            $stmt->bind_param('s', $date);
+            $stmt->execute();
+            $has = (bool)$stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            return $has;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /** Either axis locked for this date — guards the legacy whole-day save. */
+    public static function dateLocked(\mysqli $conn, string $date): bool
+    {
+        return self::classLockedForDate($conn, $date)
+            || self::sectionLockedForDate($conn, $date);
+    }
+
     /** May this actor still write this class packet? */
     public static function classTakerMayWrite(\mysqli $conn, array $auth, string $date, int $classId, int $yearId): bool
     {
@@ -291,7 +360,12 @@ final class MezmurSubmissionService
             return true;
         }
         $status = self::classResolvedStatus($conn, $date, $classId, $yearId);
-        return $status === null || self::statusIsOpen($status);
+        if ($status !== null && !self::statusIsOpen($status)) {
+            return false;
+        }
+        // Cross-axis guard: a locked LEGACY packet for this date locks the
+        // whole date against class writes too (same marks table).
+        return !self::sectionLockedForDate($conn, $date);
     }
 
     /**
@@ -343,6 +417,27 @@ final class MezmurSubmissionService
         $sectionLabel = $ident['is_unassigned'] ? MezmurClassService::unassignedLabel() : (string)$ident['class_name'];
         $classParam = $classId > 0 ? $classId : null;
 
+        // The class LABEL is stored in the legacy `section` column, which
+        // still carries UNIQUE (attendance_date, section) from sql/024. A
+        // class named exactly like a section would silently fight the
+        // section workflow for every date — refuse with a sentence instead.
+        if (!$isUnassigned) {
+            foreach (MemberCategory::sections() as $meta) {
+                if ($sectionLabel === (string)($meta['am'] ?? '')) {
+                    return ['ok' => false, 'id' => 0, 'status' => $status,
+                            'message' => 'The class name "' . $sectionLabel . '" collides with a section label used by legacy sheets. Rename the class first.'];
+                }
+            }
+        }
+
+        // Cross-axis guard (BUG-4): a LOCKED legacy section packet owns
+        // this date; writing a class packet on top would rewrite marks a
+        // reviewer already decided. Admins write through with force.
+        if (empty($opts['force']) && self::sectionLockedForDate($conn, $date)) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'This attendance is already submitted. Only administrators can change it.'];
+        }
+
         $existingId = 0;
         $curStatus = '';
         try {
@@ -356,7 +451,7 @@ final class MezmurSubmissionService
                   ORDER BY id DESC LIMIT 1"
             );
             if ($stmt) {
-                $stmt->bind_param('siisi', $date, $yearId, $isUnassigned, $classParam, $classParam);
+                $stmt->bind_param('siiii', $date, $yearId, $isUnassigned, $classParam, $classParam);
                 $stmt->execute();
                 $row = $stmt->get_result()->fetch_assoc();
                 $stmt->close();
@@ -409,6 +504,12 @@ final class MezmurSubmissionService
             $ok = $up->execute();
             $changed = $up->affected_rows;
             $up->close();
+            if (!$ok) {
+                // execute() failed (e.g. mysqli REPORT_OFF returning false):
+                // never claim success from the status alone.
+                return ['ok' => false, 'id' => $existingId, 'status' => $status,
+                        'message' => 'Could not save the attendance packet. Please try again.'];
+            }
             if ($ok && $changed === 0 && empty($opts['force'])) {
                 $verify = $conn->prepare("SELECT status FROM mezmur_submissions WHERE id = ? LIMIT 1");
                 if ($verify) {
@@ -441,6 +542,31 @@ final class MezmurSubmissionService
             ];
         }
 
+        // Friendly pre-check for the legacy (attendance_date, section)
+        // unique key: another same-named class, a legacy section packet or
+        // the Unassigned bucket may already own this label today. A clear
+        // sentence beats a raw 1062 (BUG-5).
+        try {
+            $dup = $conn->prepare(
+                'SELECT 1 FROM mezmur_submissions
+                  WHERE attendance_date = ? AND section = ?
+                  LIMIT 1'
+            );
+            if ($dup) {
+                $dup->bind_param('ss', $date, $sectionLabel);
+                $dup->execute();
+                $taken = (bool)$dup->get_result()->fetch_assoc();
+                $dup->close();
+                if ($taken) {
+                    return ['ok' => false, 'id' => 0, 'status' => $status,
+                            'message' => 'A sheet for "' . $sectionLabel . '" already exists on this date. '
+                                       . 'If two active classes share that name, rename one of them first.'];
+                }
+            }
+        } catch (\Throwable $e) {
+            // Fall through to the INSERT: its duplicate-key backstop still applies.
+        }
+
         try {
             $ins = $conn->prepare(
                 "INSERT INTO mezmur_submissions
@@ -462,9 +588,25 @@ final class MezmurSubmissionService
             $date, $sectionLabel, $classParam, $isUnassigned, $yearId,
             $takerId, $status, $count, $present, $late, $absent, $excused, $submittedAt, $opId
         );
-        $ok = $ins->execute();
-        $id = (int)$ins->insert_id;
+        try {
+            $ok = $ins->execute();
+            $id = (int)$ins->insert_id;
+        } catch (\Throwable $e) {
+            $ins->close();
+            if (self::isDuplicateKeyValue($e)) {
+                // Concurrent first-writers on uq_mezmur_packet_class: the
+                // migration header warns about exactly this race. Same
+                // friendly sentence Education uses (BUG-5).
+                return ['ok' => false, 'id' => 0, 'status' => $status,
+                        'message' => 'Another save for this class and date is in progress. Please try again.'];
+            }
+            throw $e;
+        }
         $ins->close();
+        if (!$ok) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'Could not save the attendance packet. Please try again.'];
+        }
         if ($ok) {
             self::auditPacket($conn, $date, $sectionLabel, $takerId, $status, $count);
             if ($id > 0 && $status === self::STATUS_SUBMITTED) {
@@ -483,6 +625,17 @@ final class MezmurSubmissionService
         ];
     }
 
+    /**
+     * Duplicate-key detection for the packet writers (BUG-5): both mysqli
+     * modes must map to one friendly sentence — flagged return value
+     * (REPORT_OFF) and mysqli_sql_exception (PHP 8.1+ default). Same
+     * pattern MezmurHymnService uses for its storage-level UNIQUE.
+     */
+    private static function isDuplicateKeyValue(\Throwable $e): bool
+    {
+        return (int)$e->getCode() === 1062 || stripos($e->getMessage(), 'duplicate entry') !== false;
+    }
+
     // ── packet reads ────────────────────────────────────────────
 
     public static function packetStatus(\mysqli $conn, string $date, string $section): ?string
@@ -494,6 +647,7 @@ final class MezmurSubmissionService
             $stmt = $conn->prepare(
                 "SELECT status FROM mezmur_submissions
                  WHERE attendance_date = ? AND section = ?
+                   AND class_key_lock IS NULL
                  ORDER BY id DESC LIMIT 1"
             );
             if (!$stmt) {
@@ -570,6 +724,7 @@ final class MezmurSubmissionService
                  FROM mezmur_submissions ms
                  LEFT JOIN users u ON ms.reviewed_by = u.id
                  WHERE ms.attendance_date = ? AND ms.section = ? AND ms.status = 'revision_needed'
+                   AND ms.class_key_lock IS NULL
                  ORDER BY ms.id DESC LIMIT 1"
             );
             if (!$stmt) {
@@ -598,7 +753,12 @@ final class MezmurSubmissionService
             return true;
         }
         $status = self::resolvedStatus($conn, $date, $section);
-        return $status === null || self::statusIsOpen($status);
+        if ($status !== null && !self::statusIsOpen($status)) {
+            return false;
+        }
+        // Cross-axis guard: a locked CLASS packet for this date locks the
+        // whole date against section writes too (same marks table).
+        return !self::classLockedForDate($conn, $date);
     }
 
     // ── packet writes ───────────────────────────────────────────
@@ -633,11 +793,19 @@ final class MezmurSubmissionService
             return ['ok' => false, 'id' => 0, 'status' => $status, 'message' => 'Section, taker, and date are required.'];
         }
 
+        // Cross-axis guard (BUG-4): a LOCKED class packet owns this date;
+        // a section packet on top would fight it for the same marks.
+        if (empty($opts['force']) && self::classLockedForDate($conn, $date)) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'This attendance is already submitted. Only administrators can change it.'];
+        }
+
         $existingId = 0;
         try {
             $stmt = $conn->prepare(
                 "SELECT id FROM mezmur_submissions
                  WHERE attendance_date = ? AND (section = ? OR section = ?)
+                   AND class_key_lock IS NULL
                  ORDER BY id DESC LIMIT 1"
             );
         } catch (\Throwable $e) {
@@ -719,6 +887,12 @@ final class MezmurSubmissionService
             $up->close();
             // affected_rows can be 0 for a genuine no-op save, so re-read
             // before blaming the lock (finding K).
+            if (!$ok) {
+                // execute() failed (e.g. mysqli REPORT_OFF returning false):
+                // never claim success from the status alone.
+                return ['ok' => false, 'id' => $existingId, 'status' => $status,
+                        'message' => 'Could not save the attendance packet. Please try again.'];
+            }
             if ($ok && $changed === 0 && empty($opts['force'])) {
                 $verify = $conn->prepare("SELECT status FROM mezmur_submissions WHERE id = ? LIMIT 1");
                 if ($verify) {
@@ -788,9 +962,22 @@ final class MezmurSubmissionService
             $submittedAt,
             $opId
         );
-        $ok = $ins->execute();
-        $id = (int)$ins->insert_id;
+        try {
+            $ok = $ins->execute();
+            $id = (int)$ins->insert_id;
+        } catch (\Throwable $e) {
+            $ins->close();
+            if (self::isDuplicateKeyValue($e)) {
+                return ['ok' => false, 'id' => 0, 'status' => $status,
+                        'message' => 'Another save for this section and date is in progress. Please try again.'];
+            }
+            throw $e;
+        }
         $ins->close();
+        if (!$ok) {
+            return ['ok' => false, 'id' => 0, 'status' => $status,
+                    'message' => 'Could not save the attendance packet. Please try again.'];
+        }
         if ($ok) {
             self::auditPacket($conn, $date, $section, $takerId, $status, $count);
             if ($id > 0 && $status === self::STATUS_SUBMITTED) {
@@ -844,7 +1031,7 @@ final class MezmurSubmissionService
 
         try {
             $stmt = $conn->prepare(
-                "SELECT attendance_date, section, taker_id, status
+                "SELECT attendance_date, section, taker_id, status, class_id, is_unassigned
                  FROM mezmur_submissions WHERE id = ? LIMIT 1"
             );
         } catch (\Throwable $e) {
@@ -956,8 +1143,12 @@ final class MezmurSubmissionService
         AttendanceSubmissionEventService::record(
             $conn, 'mezmur', $packetId, self::normalizeStatus($previousStatus), $newStatus, $actorId, $notes, $channel
         );
+        // sql/109: pass the whole packet — a class packet's `section`
+        // column holds the CLASS LABEL, and re-evaluating through the
+        // section lookup would match no marks and silently skip the
+        // recalculation (the review path must branch like detail() does).
         $recalc = self::recalculateAttendanceWarnings(
-            $conn, (string)($packet['attendance_date'] ?? ''), (string)($packet['section'] ?? ''), $actorId
+            $conn, (string)($packet['attendance_date'] ?? ''), (string)($packet['section'] ?? ''), $actorId, $packet
         );
         // Q-2: tell the taker (bell, in-app only) when the packet is
         // returned, reopened or rejected — with the reason.
@@ -1017,7 +1208,7 @@ final class MezmurSubmissionService
                 'attendance_date' => $date, 'attendance_date_ec' => $dateEc,
                 'previous_status' => $previousStatus, 'new_status' => $newStatus, 'reopened' => $reopen ? 1 : 0,
                 'reason' => $reason,
-            ], JSON_UNESCAPED_UNICODE);
+            ] + self::packetClassKey($packet), JSON_UNESCAPED_UNICODE);
             $stmt = $conn->prepare(
                 'INSERT INTO notifications (type, title, message, data, priority, source_dept, source_user_id, target_roles, target_user_id)
                  VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)'
@@ -1043,21 +1234,68 @@ final class MezmurSubmissionService
      *
      * @return array{evaluated:int,actions:int}|null
      */
-    public static function recalculateAttendanceWarnings(\mysqli $conn, string $date, string $section, ?int $actorId): ?array
+    public static function recalculateAttendanceWarnings(\mysqli $conn, string $date, string $section, ?int $actorId, ?array $packet = null): ?array
     {
-        if (!self::validDate($date) || $section === '') {
+        if (!self::validDate($date)) {
             return null;
         }
         try {
             if (!class_exists('\App\Services\AttendanceWarningService')) {
                 require_once __DIR__ . '/AttendanceWarningService.php';
             }
-            $ids = AttendanceWarningService::memberIdsFromRecords(self::rows($conn, $date, $section));
+            $records = self::packetRecords($conn, $date, $section, $packet);
+            $ids = AttendanceWarningService::memberIdsFromRecords($records);
             return AttendanceWarningService::safeEvaluateMany($conn, 'mezmur', $ids, $date, $actorId);
         } catch (\Throwable $e) {
             error_log('Mezmur attendance warning recalculation failed: ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * The marks one packet's review must re-evaluate (BUG-1 fix).
+     *
+     * A class-keyed packet (sql/109) stores the CLASS LABEL in `section`;
+     * passing that to the section lookup matches nothing, so a review
+     * silently skipped the recalculation and left stale warnings behind.
+     * The axis branch mirrors detail() exactly: legacy packets read by
+     * section, class/unassigned packets read by class.
+     *
+     * @param array<string,mixed>|null $packet raw row (class_id, is_unassigned)
+     * @return list<array<string,mixed>>
+     */
+    private static function packetRecords(\mysqli $conn, string $date, string $section, ?array $packet): array
+    {
+        if ($packet !== null) {
+            $classId = $packet['class_id'] ?? null;
+            $unassigned = ((int)($packet['is_unassigned'] ?? 0)) === 1;
+            if ($classId !== null || $unassigned) {
+                return self::rowsForClass($conn, $date, (int)$classId, $unassigned);
+            }
+        }
+        if (trim($section) === '') {
+            return [];
+        }
+        return self::rows($conn, $date, $section);
+    }
+
+    /**
+     * Deep-link identity for a review notification (BUG-2 fix): class-keyed
+     * packets carry their class id (0 = Unassigned); legacy section packets
+     * keep the pre-109 shape with NO class_id key at all, so an old target
+     * can never be mistaken for the Unassigned bucket.
+     *
+     * @param array<string,mixed> $packet
+     * @return array<string,int>
+     */
+    private static function packetClassKey(array $packet): array
+    {
+        $classId = $packet['class_id'] ?? null;
+        $unassigned = ((int)($packet['is_unassigned'] ?? 0)) === 1;
+        if ($classId === null && !$unassigned) {
+            return [];
+        }
+        return ['class_id' => $unassigned ? 0 : (int)$classId];
     }
 
     // ── inbox / detail ──────────────────────────────────────────
@@ -1123,7 +1361,9 @@ final class MezmurSubmissionService
         }
         $section = trim((string)($filters['section'] ?? ''));
         if ($section !== '') {
-            $where[] = 'ms.section = ?';
+            // The section filter is the LEGACY axis: never return class
+            // packets whose label happens to equal the section value.
+            $where[] = 'ms.section = ? AND ms.class_key_lock IS NULL';
             $params[] = mb_substr($section, 0, self::SECTION_MAX);
             $types .= 's';
         }
@@ -1201,8 +1441,10 @@ final class MezmurSubmissionService
         }
         try {
             $stmt = $conn->prepare(
-                "SELECT ms.*, u.full_name AS taker_name, rv.full_name AS reviewer_name
+                "SELECT ms.*, c.class_name, c.class_code, c.section AS class_section,
+                        u.full_name AS taker_name, rv.full_name AS reviewer_name
                  FROM mezmur_submissions ms
+                 LEFT JOIN classes c ON c.id = ms.class_id
                  LEFT JOIN users u ON ms.taker_id = u.id
                  LEFT JOIN users rv ON ms.reviewed_by = rv.id
                  WHERE ms.id = ? LIMIT 1"
@@ -1318,32 +1560,36 @@ final class MezmurSubmissionService
                 }
                 $stmt->bind_param('si', $date, $year);
             } else {
-                // Rows on the sheet are keyed by day + member, and the packet
-                // says which class that day's sheet belonged to. Selecting by
-                // "member is in this class today" alone would erase anyone who
-                // has since moved, so both conditions are OR-ed.
+                // Rows on the sheet are keyed by day + member, and the marks
+                // table has no class column — so "was on this class's sheet"
+                // can only be approximated by the packet's OWN year's
+                // enrolments: anyone enrolled in this class during the
+                // packet's academic year (any status, so members who have
+                // since transferred or completed keep their mark on the
+                // review screen). Selecting by "member is in this class
+                // TODAY" alone would erase anyone who has since moved; the
+                // old EXISTS form was not correlated to the member and let
+                // EVERY mark of the date into this class's review.
+                $yearId = self::packetYear($conn, $date, false, $classId);
+                if ($yearId <= 0) {
+                    $yearId = (int)\App\Services\MezmurClassService::currentYear($conn)['id'];
+                }
                 $stmt = $conn->prepare(
                     "SELECT a.member_id, a.status, a.notes,
                             m.student_name, m.father_name, m.member_code
                        FROM mezmur_attendance a
                        JOIN members m ON m.id = a.member_id
                       WHERE a.attendance_date = ?
-                        AND (
-                              a.member_id IN (
-                                  SELECT ce.member_id FROM class_enrollments ce
-                                   WHERE ce.class_id = ? AND ce.status = 'active')
-                              OR EXISTS (
-                                  SELECT 1 FROM mezmur_submissions msub
-                                   WHERE msub.attendance_date = a.attendance_date
-                                     AND msub.class_id = ?
-                                     AND msub.is_unassigned = 0)
-                            )
+                        AND a.member_id IN (
+                            SELECT ce.member_id FROM class_enrollments ce
+                             WHERE ce.class_id = ?
+                               AND ce.academic_year_id = ?)
                       ORDER BY m.student_name, m.father_name
                       LIMIT 100000");
                 if (!$stmt) {
                     return [];
                 }
-                $stmt->bind_param('sii', $date, $classId, $classId);
+                $stmt->bind_param('sii', $date, $classId, $yearId);
             }
             $stmt->execute();
             $rows = [];
@@ -1372,18 +1618,26 @@ final class MezmurSubmissionService
      * is a filter, not decoration — without it the bucket would be computed
      * against whatever year happens to be current when the reviewer looks.
      */
-    private static function packetYear(\mysqli $conn, string $date, bool $unassigned): int
+    private static function packetYear(\mysqli $conn, string $date, bool $unassigned, ?int $classId = null): int
     {
         try {
-            $stmt = $conn->prepare(
-                "SELECT academic_year_id FROM mezmur_submissions
-                  WHERE attendance_date = ? AND is_unassigned = ?
-                  ORDER BY id DESC LIMIT 1");
+            $sql = "SELECT academic_year_id FROM mezmur_submissions
+                  WHERE attendance_date = ? AND is_unassigned = ?";
+            $types = 'si';
+            $params = [$date, $unassigned ? 1 : 0];
+            if (!$unassigned && $classId !== null) {
+                // Class packets must resolve THEIR class's year, not the
+                // year of whichever packet happens to be newest that date.
+                $sql .= ' AND class_id = ?';
+                $types .= 'i';
+                $params[] = $classId;
+            }
+            $sql .= ' ORDER BY id DESC LIMIT 1';
+            $stmt = $conn->prepare($sql);
             if (!$stmt) {
                 return 0;
             }
-            $flag = $unassigned ? 1 : 0;
-            $stmt->bind_param('si', $date, $flag);
+            $stmt->bind_param($types, ...$params);
             $stmt->execute();
             $row = $stmt->get_result()->fetch_assoc();
             $stmt->close();

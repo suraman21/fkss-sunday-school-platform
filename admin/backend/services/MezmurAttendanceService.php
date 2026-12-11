@@ -520,7 +520,11 @@ final class MezmurAttendanceService
         }
 
         $packetStatus = MezmurSubmissionService::resolvedStatus($conn, $date, $canonical);
-        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth);
+        // Cross-axis lock (BUG-4): a locked CLASS packet for this date
+        // makes the section sheet read-only for everyone but admins.
+        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth)
+            || (!MezmurSubmissionService::staffCanOverride($auth)
+                && MezmurSubmissionService::classLockedForDate($conn, $date));
         $review = null;
         if ($packetStatus === MezmurSubmissionService::STATUS_REVISION) {
             $review = MezmurSubmissionService::review($conn, $date, $canonical);
@@ -677,10 +681,32 @@ final class MezmurAttendanceService
 
         $roster = MezmurClassService::roster($conn, $classId, $date);
 
+        // Backdated sheets (BUG-7): members who held an enrolment in this
+        // class during the packet's year but have since transferred show up
+        // READ-ONLY when they were actually marked that day — the reviewer
+        // (rowsForClass) already sees them, so the taker screen must not
+        // pretend they were never on the sheet. The WRITE roster
+        // (saveClassSheet) stays the active roster: two sheets must never
+        // fight over one mark.
+        $former = [];
+        if ($classId > 0) {
+            try {
+                $former = MezmurClassService::formerRoster(
+                    $conn, $classId, $yearId,
+                    array_map(static fn($m) => (int)$m['id'], $roster)
+                );
+            } catch (\Throwable $e) {
+                $former = [];
+            }
+        }
+
         $marks = [];
         try {
-            if ($roster !== []) {
-                $ids = array_map(static fn($m) => (int)$m['id'], $roster);
+            $ids = array_map(static fn($m) => (int)$m['id'], $roster);
+            foreach ($former as $m) {
+                $ids[] = (int)$m['id'];
+            }
+            if ($ids !== []) {
                 $marks = MezmurClassService::marksForMembers($conn, $date, $ids);
             }
         } catch (\Throwable $e) {
@@ -694,10 +720,14 @@ final class MezmurAttendanceService
         $openWarnings = [];
         if (class_exists('\\App\\Services\\AttendanceWarningService')) {
             try {
+                $warnIds = array_map(static fn($r) => (int)($r['id'] ?? 0), $roster);
+                foreach ($former as $m) {
+                    $warnIds[] = (int)$m['id'];
+                }
                 $openWarnings = \App\Services\AttendanceWarningService::openByMembers(
                     $conn,
                     'mezmur',
-                    array_map(static fn($r) => (int)($r['id'] ?? 0), $roster)
+                    $warnIds
                 );
             } catch (\Throwable $e) {
                 $openWarnings = [];
@@ -712,9 +742,26 @@ final class MezmurAttendanceService
             $m['warning'] = $openWarnings[(int)$m['id']] ?? null;
             $members[] = $m;
         }
+        foreach ($former as $m) {
+            // Only members actually marked that day: an unmarked former
+            // member would render as default-absent on a sheet they were
+            // never on.
+            $mark = $marks[$m['id']] ?? null;
+            if ($mark === null) {
+                continue;
+            }
+            $m['mark']  = $mark['status'] ?? null;
+            $m['notes'] = $mark['notes'] ?? '';
+            $m['warning'] = $openWarnings[(int)$m['id']] ?? null;
+            $members[] = $m;
+        }
 
         $packetStatus = MezmurSubmissionService::classResolvedStatus($conn, $date, $classId, $yearId);
-        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth);
+        // Cross-axis lock (BUG-4): a locked LEGACY section packet for this
+        // date makes the class sheet read-only for everyone but admins.
+        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth)
+            || (!MezmurSubmissionService::staffCanOverride($auth)
+                && MezmurSubmissionService::sectionLockedForDate($conn, $date));
         $review = null;
         if ($packetStatus === MezmurSubmissionService::STATUS_REVISION) {
             $review = MezmurSubmissionService::classReview($conn, $date, $classId, $yearId);
