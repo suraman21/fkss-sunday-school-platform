@@ -4,6 +4,7 @@
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/libs/eth_date_helper.php';
 require_once __DIR__ . '/../backend/services/IdCardLayout.php';
+require_once __DIR__ . '/../backend/services/MemberPhotoMediaService.php';
 
 // SECURITY (IDOR fix): this page renders member PII (photo, name, phone,
 // address, guardian). It used to rely on nothing but obscurity — anyone
@@ -104,6 +105,13 @@ $member['address'] = !empty($address_parts) ? implode(', ', $address_parts) : ($
 // So we need ../uploads/members/photos/...
 
 if (!empty($member['student_photo_path'])) {
+    // 0. R2 media CDN first when configured (backfill runs before deploy,
+    //    so every stored photo has an object under the same key).
+    $r2 = \App\Services\MemberPhotoMediaService::publicUrl($member['student_photo_path']);
+    if ($r2 !== '') {
+        $member['student_photo_path'] = $r2;
+        $p = '';
+    } else {
     // 1. Normalize: remove leading slash
     $p = ltrim($member['student_photo_path'], '/');
     
@@ -125,6 +133,7 @@ if (!empty($member['student_photo_path'])) {
     } else {
         // File missing — clear the path so template shows empty placeholder
         $member['student_photo_path'] = '';
+    }
     }
 }
 

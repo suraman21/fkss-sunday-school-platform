@@ -6,6 +6,8 @@
  * call these helpers so a future UI rewrite cannot leak Sunday-school PII.
  */
 
+require_once __DIR__ . '/../../../admin/backend/services/MemberPhotoMediaService.php';
+
 function apiRoleOf(array $auth): string
 {
     return (string)($auth['rol'] ?? '');
@@ -411,6 +413,15 @@ function apiPhotoUrl(?string $path): ?string
 {
     if (!$path) {
         return null;
+    }
+    if (preg_match('#^https?://#i', $path)) {
+        return $path;
+    }
+    // Member photos are served from the R2 media CDN when configured;
+    // the DB keeps the relative path and local disk stays the fallback.
+    $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+    if ($r2 !== '') {
+        return $r2;
     }
     if (defined('SITE_URL')) {
         return SITE_URL . '/' . ltrim($path, '/');

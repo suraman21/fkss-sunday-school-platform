@@ -113,6 +113,30 @@ location ~* ^/admin/uploads/.*\.ph(p[345]?|t|tml|ps|ar)?$     { deny all; }
 
 Student photos stay public by design (the legacy URL contract for browser/mobile compatibility); private documents and guardian photos are streamed only by the authenticated `/admin/member_file.php` controller. After configuring, verify with authenticated-negative probes: the denied URLs must 403/404 anonymously while a student photo still loads.
 
+### 2.5 Member photos on Cloudflare R2 (backfill before/after deploy)
+
+Member profile photos (student + guardian) are served from the R2 media
+bucket configured by the existing `MEZMUR_MEDIA_*` values in
+`.fkss_env.php` (see `env.example.php`); documents stay on local disk.
+The backfill script is additive and re-runnable: it HEAD-checks each
+object and uploads only what is missing, never overwrites, never deletes
+local files, and never touches the database.
+
+1. **Before the code deploy** (so no request maps a path to a missing
+   object): on the server, from the repository root —
+   `php scripts/backfill_member_photos_r2.php` (dry run) then
+   `php scripts/backfill_member_photos_r2.php --apply`
+   (`--limit=N` batches large sets; re-run until `uploaded=0`).
+2. **Deploy** the release (steps 1–7 above).
+3. **After the deploy**, run the script again — photos uploaded by the
+   old code between step 1 and the deploy are picked up; already-copied
+   objects are skipped.
+
+If `MEZMUR_MEDIA_*` is not configured the script exits without doing
+anything and the whole photo pipeline keeps using local disk exactly as
+before (that is also the rollback: unset the constants, no code change
+needed — local files were never removed).
+
 ## 3. Rollback
 
 - **Code:** re-upload the files saved in step 4 and delete any files that were new in the release. Then repeat the verification in step 6.

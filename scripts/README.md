@@ -12,6 +12,7 @@ Run every script from the repository root. Read the header of a script before ru
 | `attendance_rollout_2026.php` | One-off attendance-alerting back-fill (2026-10). `--verify` and the default dry run are read-only | Yes, with `--apply` |
 | `find_stored_mojibake.php` | Finds double-encoded text stored in the database and prints the repair SQL | Yes, with `--apply` |
 | `fix_mojibake.py` | Repairs double-encoded text in three PHP source files (dry run by default) | Source files, with `--apply` |
+| `backfill_member_photos_r2.php` | Copies member profile photos (student + guardian) into the R2 media bucket under the same key the DB stores — one-time, re-runnable, never overwrites or deletes | R2 objects only (additive); no DB writes, no local deletes |
 
 **Safety**
 - Scripts that change data run on the server or a test database only after the owner approves. Try them on a test database first.

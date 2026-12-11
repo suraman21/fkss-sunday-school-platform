@@ -355,7 +355,9 @@ class PhotoSyncWorker extends ChangeNotifier {
     );
 
     try {
-      final response = await _api.uploadMemberPhoto(
+      // Direct-to-R2 when the server offers it; the method itself
+      // falls back to the multipart route for older servers / no R2.
+      final response = await _api.uploadMemberPhotoDirect(
         memberId: entry.memberId,
         payload: payload,
       );

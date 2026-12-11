@@ -37,6 +37,7 @@
 namespace App\Services;
 
 require_once __DIR__ . '/DepartmentStatusService.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 
 /**
  * "Classes cannot be resolved" — fail LOUD, but do not leak schema.
@@ -180,6 +181,22 @@ final class MezmurClassService
     }
 
     // ── photo column defence (same incident as MezmurAttendanceService) ──
+
+
+    /**
+     * R2 media-CDN absolute URL for a `photo_url` row value when the
+     * media storage is configured; the value untouched otherwise, so a
+     * deployment without R2 renders exactly as before. The DB keeps the
+     * relative path in every case (backfill copies bytes, never rows).
+     */
+    private static function mapPhotoUrl(?string $photoUrl): ?string
+    {
+        if ($photoUrl === null || $photoUrl === '' || preg_match('#^https?://#i', $photoUrl)) {
+            return $photoUrl;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($photoUrl);
+        return $r2 !== '' ? $r2 : $photoUrl;
+    }
 
     private static function photoSelectExpr(\mysqli $conn): string
     {
@@ -354,6 +371,7 @@ final class MezmurClassService
         $rows = [];
         while ($row = $r->fetch_assoc()) {
             $row['id'] = (int)$row['id'];
+            $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();
@@ -394,6 +412,7 @@ final class MezmurClassService
         $rows = [];
         while ($row = $r->fetch_assoc()) {
             $row['id'] = (int)$row['id'];
+            $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();
@@ -502,6 +521,7 @@ final class MezmurClassService
             }
             $row['id'] = $id;
             $row['outside_roster'] = true;
+            $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();

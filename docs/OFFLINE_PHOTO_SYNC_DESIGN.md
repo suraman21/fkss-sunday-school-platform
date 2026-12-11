@@ -244,6 +244,36 @@ This guarantees: **a photo from a second photographer never silently clobbers a 
 
 Reuse `MemberFileService::storeRequestUpload` with a new field map key `student_photo_mobile`. Save under `uploads/members/photos/yyyy/mm/{member_id}_{ts}.webp` (or `.jpg`). MIME detection must accept `image/webp` and `image/jpeg`. If client sends WebP but GD reports the server cannot read WebP on this host, return a clear `501 webp_not_supported_on_server` so the client can fall back to JPEG q=92 on retry.
 
+### 5.3.1 Member photos on Cloudflare R2 (storage swap)
+
+Profile-photo BYTES are served from the existing R2 media bucket — the
+same `MEZMUR_MEDIA_*` configuration and public media domain hymn audio
+already uses — so reads stop depending on shared-hosting disk
+(`MemberPhotoMediaService`).
+
+- **Key scheme = the stored DB value.** A photo stored as
+  `uploads/members/photos/{name}` uses the identical R2 key; a guardian
+  photo stored as `private://members/guardian_photos/{name}` uses key
+  `members/guardian_photos/{name}`. No row is ever rewritten, and every
+  legacy display helper (`apiPhotoUrl`, `fixPath`, `view_id_card`,
+  Mezmur rosters, `member_file.php`) maps path → CDN URL at render time.
+- **Guardian photos stay private**: `member_file.php` answers with a
+  short-lived signed GET (HEAD-checked, local streaming fallback).
+  Documents stay on local disk — only photos moved.
+- **Upload transport.** New app versions call
+  `POST /members/{id}/photo_presign` (server validates member/field/
+  sha/size and returns a signed PUT URL + `path`), `PUT` the bytes
+  straight to R2, then `POST /members/{id}/photo_confirm` — which
+  downloads the object size-capped and runs the *same*
+  receipt/candidate/conflict transaction as the multipart route. The
+  multipart `POST /members/{id}/photo` route is unchanged and remains
+  the fallback for old app versions and for servers where R2 is not
+  configured (`503 DIRECT_UPLOAD_UNAVAILABLE` → the client simply uses
+  the multipart route).
+- **Backfill**: `scripts/backfill_member_photos_r2.php` copies existing
+  photos under the same keys (HEAD-before-PUT, re-runnable, never
+  deletes local files or rows) — see [OPERATIONS.md §2.5](OPERATIONS.md#25-member-photos-on-cloudflare-r2-backfill-beforeafter-deploy).
+
 ### 5.4 Back-of-the-envelope capacity
 
 - 2 MB × 400 members × (say) 3 staff = **2.4 GB per photo drive** — trivial for a server, and candidates can be auto-archived (moved to cold storage) 6 months after a decision.

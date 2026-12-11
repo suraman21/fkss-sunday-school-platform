@@ -26,6 +26,7 @@
 namespace App\Services;
 
 require_once __DIR__ . '/MemberCategory.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 require_once __DIR__ . '/DepartmentStatusService.php';
 require_once __DIR__ . '/MemberSectionPeriodService.php';
 // fetchSectionSheet() calls resolvedStatus() / isLockedForTaker() / review() and
@@ -117,6 +118,22 @@ final class MezmurAttendanceService
      */
     private static ?string $photoColumnCache = null;
 
+
+    /**
+     * R2 media-CDN absolute URL for a `photo_url` row value when the
+     * media storage is configured; the value untouched otherwise, so a
+     * deployment without R2 renders exactly as before. The DB keeps the
+     * relative path in every case (backfill copies bytes, never rows).
+     */
+    private static function mapPhotoUrl(?string $photoUrl): ?string
+    {
+        if ($photoUrl === null || $photoUrl === '' || preg_match('#^https?://#i', $photoUrl)) {
+            return $photoUrl;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($photoUrl);
+        return $r2 !== '' ? $r2 : $photoUrl;
+    }
+
     private static function photoSelectExpr(\mysqli $conn): string
     {
         if (self::$photoColumnCache === null) {
@@ -157,6 +174,7 @@ final class MezmurAttendanceService
                 $section = (string)$row['section'];
                 unset($row['section']);
                 $row['id'] = (int)$row['id'];
+                $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
                 $groups[$section][] = $row;
             }
         }
@@ -430,6 +448,7 @@ final class MezmurAttendanceService
         $r = $stmt->get_result();
         while ($row = $r->fetch_assoc()) {
             $row['id'] = (int)$row['id'];
+            $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();
@@ -1046,6 +1065,7 @@ final class MezmurAttendanceService
             foreach (['id', 'sessions_held', 'present', 'late', 'absent', 'attended'] as $k) $r[$k] = (int)$r[$k];
             $r['rate'] = $r['rate'] !== null ? (float)$r['rate'] : null;
             $r['absent_rate'] = ($r['sessions_held'] > 0) ? round($r['absent'] * 100.0 / $r['sessions_held'], 1) : null;
+            $r['photo_url'] = self::mapPhotoUrl($r['photo_url'] ?? null);
             $items[] = $r;
         }
         $stmt->close();
