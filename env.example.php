@@ -142,4 +142,7 @@ define('TELEMETRY_HASH_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING_5'); // HMAC 
 // define('MEZMUR_MEDIA_BUCKET',              'fkss-media');
 // define('MEZMUR_MEDIA_PUBLIC_BASE',         'https://media.fkss.arkeonethiopia.com');
 // define('MEZMUR_MEDIA_MAX_BYTES',           15728640);            // 15 MB
+// (These same constants also serve member profile photos — see
+//  admin/backend/services/MemberPhotoMediaService.php and
+//  scripts/backfill_member_photos_r2.php.)
 // define('MEZMUR_MEDIA_ALLOWED_EXT',         'mp3,m4a,ogg,wav,aac,opus');

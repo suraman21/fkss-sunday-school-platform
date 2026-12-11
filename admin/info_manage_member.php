@@ -8,6 +8,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/backend/ethiopian_date.php';
 require_once __DIR__ . '/backend/services/MemberFileService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 require_once __DIR__ . '/backend/services/MemberImportService.php';
 require_once __DIR__ . '/backend/services/MemberSearchService.php';
 
@@ -22,6 +23,8 @@ if (!function_exists('fixPath')) {
     function fixPath($path) {
         if (empty($path)) return '';
         if (strpos($path, 'http') === 0) return $path;
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        if ($r2 !== '') return $r2;
         $path = ltrim($path, '/');
         if (strpos($path, 'uploads/') === 0) return '/admin/' . $path;
         if (strpos($path, 'admin/') === 0) return '/' . $path;

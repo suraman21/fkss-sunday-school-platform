@@ -15,6 +15,7 @@
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/access_control.php';
 require_once __DIR__ . '/backend/services/MemberFileService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 
 if (session_status() === PHP_SESSION_NONE) @session_start();
 // access_control.php auto-runs auth + role gating on include.
@@ -111,6 +112,10 @@ function pendingCandidates(mysqli $conn): array {
     $res = $conn->query($sql);
     $items = [];
     while ($res && ($row = $res->fetch_assoc())) {
+        $photoR2 = \App\Services\MemberPhotoMediaService::publicUrl((string)($row['stored_path'] ?? ''));
+        $currentR2 = $row['current_path']
+            ? \App\Services\MemberPhotoMediaService::publicUrl((string)$row['current_path'])
+            : '';
         $items[] = [
             'id' => (int)$row['id'],
             'member_id' => (int)$row['member_id'],
@@ -118,7 +123,7 @@ function pendingCandidates(mysqli $conn): array {
             'member_code' => $row['member_code'] ?? '',
             'father_name' => $row['father_name'] ?? '',
             'field' => $row['field'],
-            'path' => '/' . ltrim((string)$row['stored_path'], '/'),
+            'path' => $photoR2 !== '' ? $photoR2 : '/' . ltrim((string)$row['stored_path'], '/'),
             'mime' => $row['mime'],
             'byte_size' => (int)$row['byte_size'],
             'width' => (int)$row['width'],
@@ -126,7 +131,9 @@ function pendingCandidates(mysqli $conn): array {
             'taken_at' => $row['taken_at'],
             'operator_admin_id' => (int)$row['operator_admin_id'],
             'operator_name' => $row['operator_name'] ?: $row['operator_username'] ?: ('Admin #' . (int)$row['operator_admin_id']),
-            'current_path' => $row['current_path'] ? '/' . ltrim((string)$row['current_path'], '/') : null,
+            'current_path' => $row['current_path']
+                ? ($currentR2 !== '' ? $currentR2 : '/' . ltrim((string)$row['current_path'], '/'))
+                : null,
             'current_taken_at' => $row['current_taken_at'],
             'has_current' => !empty($row['current_id']),
         ];

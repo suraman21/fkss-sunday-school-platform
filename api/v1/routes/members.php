@@ -656,4 +656,264 @@ if ($method === 'POST' && is_int($id) && $sub === 'photo') {
     exit;
 }
 
+
+// ============================================================
+// POST /members/{id}/photo_presign — direct-to-R2 upload ticket
+// (fast path for new app versions: the client PUTs the bytes
+// straight to Cloudflare R2, then calls photo_confirm. Old app
+// versions never see this endpoint — they keep using the
+// multipart POST /photo route above, which still works.)
+// ============================================================
+if ($method === 'POST' && is_int($id) && $sub === 'photo_presign') {
+    require_once __DIR__ . '/../../../admin/backend/services/MemberPhotoMediaService.php';
+    require_once __DIR__ . '/../../../admin/backend/services/PhotoUploadService.php';
+    require_once __DIR__ . '/../../../admin/backend/services/PhotoDevicePairing.php';
+
+    if (!apiCanManageMembers($auth)) {
+        err('Only Information, HR, or Admin staff can upload member photos.', 403,
+            ['code' => 'FORBIDDEN']);
+    }
+    if (isApiRateLimited('member_photo_upload', 120)) {
+        err('Too many photo uploads. Please wait a moment.', 429);
+    }
+    if (!\App\Services\MemberPhotoMediaService::isConfigured()) {
+        err('Direct photo upload is unavailable; retry with the regular upload.', 503,
+            ['code' => 'DIRECT_UPLOAD_UNAVAILABLE']);
+    }
+
+    $headers = function_exists('getallheaders') ? getallheaders() : [];
+    if (!is_array($headers)) $headers = [];
+    $h = function (string $name) use ($headers): string {
+        $try = [
+            $name,
+            strtolower($name),
+            str_replace(' ', '-', ucwords(str_replace('-', ' ', strtolower($name)))),
+            'HTTP_' . strtoupper(str_replace('-', '_', $name)),
+        ];
+        foreach ($try as $k) {
+            if (isset($headers[$k]) && is_string($headers[$k])) return trim($headers[$k]);
+        }
+        $srvKey = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+        if (isset($_SERVER[$srvKey]) && is_string($_SERVER[$srvKey])) {
+            return trim($_SERVER[$srvKey]);
+        }
+        return '';
+    };
+
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($body)) $body = [];
+    $field    = strtolower($h('X-Photo-Field') ?: (string)($body['field'] ?? 'student_photo'));
+    $sha256   = strtolower($h('X-Photo-SHA256') ?: (string)($body['sha256'] ?? ''));
+    $format   = strtolower($h('X-Photo-Format') ?: (string)($body['format'] ?? 'jpeg'));
+    $takenAt  = $h('X-Photo-Taken-At') ?: (string)($body['taken_at'] ?? '');
+    $width    = (int)($h('X-Photo-Width') ?: ($body['width'] ?? 0));
+    $height   = (int)($h('X-Photo-Height') ?: ($body['height'] ?? 0));
+    $byteSize = (int)($body['byte_size'] ?? 0);
+    $clientOpId = $h('Idempotency-Key');
+    $deviceId = $h('X-Photo-Device-Id');
+    $operatorId = (int)($auth['uid'] ?? 0);
+
+    if ($field !== 'student_photo' && $field !== 'guardian_photo') {
+        err('Field must be student_photo or guardian_photo.', 400, ['code' => 'invalid_field']);
+    }
+    if (!preg_match('/^[a-f0-9\-]{32,64}$/D', $clientOpId)) {
+        err('Idempotency-Key (client_op_id) is required and must be a UUID.', 400,
+            ['code' => 'invalid_idempotency_key']);
+    }
+    if (!preg_match('/^[a-f0-9]{64}$/D', $sha256)) {
+        err('X-Photo-SHA256 must be 64 hex chars.', 400, ['code' => 'invalid_sha256']);
+    }
+    if (!isset(\App\Services\PhotoUploadService::ACCEPTED_MIMES['image/' . $format])) {
+        err('Only WebP and JPEG are accepted.', 415, ['code' => 'unsupported_format']);
+    }
+    if ($byteSize <= 0 || $byteSize > \App\Services\PhotoUploadService::MAX_BYTES) {
+        err('Photos must be between 1 byte and 2 MB.', 413, ['code' => 'file_too_large']);
+    }
+
+    // Member exists and is not archived (same rules as the multipart route).
+    $stmt = $conn->prepare('SELECT id, status FROM members WHERE id = ? LIMIT 1');
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+    $member = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$member) {
+        err('Member does not exist.', 404, ['code' => 'member_not_found']);
+    }
+    if (($member['status'] ?? '') === 'archived') {
+        err('Member is archived; photos cannot be updated.', 410, ['code' => 'member_archived']);
+    }
+
+    // Exact client_op_id replay → no new ticket needed.
+    $existing = \App\Services\PhotoUploadService::receiptByClientOpId($conn, $clientOpId);
+    if ($existing) {
+        ok([
+            'replayed' => true,
+            'conflict' => false,
+            'path' => $existing['stored_path'],
+            'receipt_id' => (int)$existing['id'],
+        ]);
+    }
+
+    // One HMAC pairing key per (operator, device) — same P7 contract as
+    // the multipart route, echoed in headers AND body.
+    $pairingKey = null;
+    $isNewPairing = false;
+    if ($deviceId !== '' && $operatorId > 0) {
+        $pairingKey = \App\Services\PhotoDevicePairing::getOrCreateKey(
+            $conn, $operatorId, $deviceId, $isNewPairing);
+        if ($pairingKey !== null) {
+            header('X-Photo-Pairing-Key: ' . $pairingKey);
+            header('X-Photo-Pairing-New: ' . ($isNewPairing ? '1' : '0'));
+        }
+    }
+
+    $ext = $format === 'webp' ? 'webp' : 'jpg';
+    $webPath = 'uploads/members/photos/' . bin2hex(random_bytes(16)) . '.' . $ext;
+    $ticket = \App\Services\MemberPhotoMediaService::beginDirectUpload(
+        $webPath, $byteSize, 'image/' . $format);
+    if (empty($ticket['ok'])) {
+        err($ticket['message'] ?? 'Could not create the upload ticket.', 500,
+            ['code' => 'PRESIGN_FAILED']);
+    }
+
+    $payload = [
+        'status' => 'success',
+        'method' => 'PUT',
+        'upload_url' => $ticket['upload_url'],
+        'path' => $webPath,
+        'content_type' => $ticket['content_type'],
+        'content_length' => $ticket['content_length'],
+        'expires_in' => $ticket['expires_in'],
+        'replayed' => false,
+        'conflict' => false,
+    ];
+    if ($pairingKey !== null) {
+        $payload['photo_hmac_key'] = $pairingKey;
+        $payload['photo_pairing_new'] = $isNewPairing;
+    }
+    ok($payload);
+}
+
+// ============================================================
+// POST /members/{id}/photo_confirm — finish a direct upload
+// Downloads the object the client PUT to R2, runs the exact
+// same validation/receipt/candidate transaction as the
+// multipart route, and leaves the object in place under the
+// path returned by photo_presign.
+// ============================================================
+if ($method === 'POST' && is_int($id) && $sub === 'photo_confirm') {
+    require_once __DIR__ . '/../../../admin/backend/services/MemberPhotoMediaService.php';
+    require_once __DIR__ . '/../../../admin/backend/services/PhotoUploadService.php';
+    require_once __DIR__ . '/../../../admin/backend/services/PhotoDevicePairing.php';
+
+    if (!apiCanManageMembers($auth)) {
+        err('Only Information, HR, or Admin staff can upload member photos.', 403,
+            ['code' => 'FORBIDDEN']);
+    }
+    if (isApiRateLimited('member_photo_upload', 120)) {
+        err('Too many photo uploads. Please wait a moment.', 429);
+    }
+    if (!\App\Services\MemberPhotoMediaService::isConfigured()) {
+        err('Direct photo upload is unavailable; retry with the regular upload.', 503,
+            ['code' => 'DIRECT_UPLOAD_UNAVAILABLE']);
+    }
+
+    $headers = function_exists('getallheaders') ? getallheaders() : [];
+    if (!is_array($headers)) $headers = [];
+    $h = function (string $name) use ($headers): string {
+        $try = [
+            $name,
+            strtolower($name),
+            str_replace(' ', '-', ucwords(str_replace('-', ' ', strtolower($name)))),
+            'HTTP_' . strtoupper(str_replace('-', '_', $name)),
+        ];
+        foreach ($try as $k) {
+            if (isset($headers[$k]) && is_string($headers[$k])) return trim($headers[$k]);
+        }
+        $srvKey = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+        if (isset($_SERVER[$srvKey]) && is_string($_SERVER[$srvKey])) {
+            return trim($_SERVER[$srvKey]);
+        }
+        return '';
+    };
+
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($body)) $body = [];
+    $webPath = (string)($body['path'] ?? '');
+    if ($webPath === '' || !\App\Services\MemberPhotoMediaService::isPhotoPath($webPath)
+        || strpos($webPath, \App\Services\MemberPhotoMediaService::PUBLIC_PHOTO_PREFIX) !== 0) {
+        err('A photo path from photo_presign is required.', 400, ['code' => 'invalid_path']);
+    }
+
+    $clientOpId = $h('Idempotency-Key');
+    if (!preg_match('/^[a-f0-9\-]{32,64}$/D', $clientOpId)) {
+        err('Idempotency-Key (client_op_id) is required and must be a UUID.', 400,
+            ['code' => 'invalid_idempotency_key']);
+    }
+
+    // Replay first — a retried confirm must not download or re-validate.
+    $existing = \App\Services\PhotoUploadService::receiptByClientOpId($conn, $clientOpId);
+    if ($existing) {
+        ok([
+            'status' => 'success',
+            'replayed' => true,
+            'conflict' => false,
+            'path' => $existing['stored_path'],
+            'receipt_id' => (int)$existing['id'],
+        ]);
+    }
+
+    // Pull the bytes back down (size-capped) so every validation the
+    // multipart path performs also runs here: sha256, MIME, decoder.
+    $tmp = \App\Services\MemberPhotoMediaService::downloadToFile(
+        $webPath, \App\Services\PhotoUploadService::MAX_BYTES);
+    if ($tmp === '') {
+        err('The uploaded photo could not be retrieved. Please upload again.', 422,
+            ['code' => 'photo_missing']);
+    }
+
+    try {
+        $result = \App\Services\PhotoUploadService::ingestFromFile($conn, [
+            'member_id'      => (int)$id,
+            'operator_admin_id' => (int)($auth['uid'] ?? 0),
+            'device_id'      => $h('X-Photo-Device-Id'),
+            'client_op_id'   => $clientOpId,
+            'field'          => strtolower($h('X-Photo-Field') ?: 'student_photo'),
+            'sha256'         => strtolower($h('X-Photo-SHA256')),
+            'taken_at'       => $h('X-Photo-Taken-At'),
+            'width'          => (int)($h('X-Photo-Width')),
+            'height'         => (int)($h('X-Photo-Height')),
+            'format'         => strtolower($h('X-Photo-Format') ?: 'jpeg'),
+            'source_path'    => $tmp,
+            'already_stored' => true,
+            'target_path'    => $webPath,
+        ]);
+    } finally {
+        @unlink($tmp);
+    }
+
+    http_response_code((int)$result['status']);
+    header('Content-Type: application/json; charset=utf-8');
+    if (empty($result['ok'])) {
+        $payload = [
+            'status'  => 'error',
+            'message' => $result['error'],
+            'code'    => $result['code'],
+        ];
+        if (!empty($result['extra'])) {
+            $payload = array_merge($payload, $result['extra']);
+        }
+        echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    echo json_encode([
+        'status'   => 'success',
+        'path'     => $result['path'],
+        'replayed' => !empty($result['replayed']),
+        'conflict' => !empty($result['conflict']),
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 err("No handler for {$method} /members" . ($id ? "/{$id}" : '') . ($sub ? "/{$sub}" : ''), 404);

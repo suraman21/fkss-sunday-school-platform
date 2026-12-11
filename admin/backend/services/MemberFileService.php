@@ -9,6 +9,8 @@
 
 namespace App\Services;
 
+require_once __DIR__ . '/MemberPhotoMediaService.php';
+
 final class MemberFileService
 {
     public const MAX_BYTES = 5242880;
@@ -101,6 +103,15 @@ final class MemberFileService
         };
 
         if (!empty($spec['private'])) {
+            // Guardian photos join the R2 read path when configured
+            // (member_file.php signs the GET); if the bucket store fails
+            // we fall back to local disk, which serving still supports.
+            if ($spec['category'] === 'guardian_photos'
+                && MemberPhotoMediaService::isConfigured()
+                && MemberPhotoMediaService::storeFile($tmp, 'members/guardian_photos/' . $name, $mime)) {
+                if ($reencodedTmp !== null) @unlink($reencodedTmp);
+                return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
+            }
             $base = self::privateRoot();
             $dir = $base . '/' . $spec['category'];
             if (!self::ensureDirectory($dir, 0700)) {
@@ -120,6 +131,17 @@ final class MemberFileService
             return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
         }
 
+        $publicStored = 'uploads/members/' . $spec['category'] . '/' . $name;
+        if (MemberPhotoMediaService::isConfigured()) {
+            // R2 is the read path for student photos: no local copy is
+            // written, the CDN serves the object under the same key.
+            if (!MemberPhotoMediaService::storeFile($tmp, $publicStored, $mime)) {
+                if ($reencodedTmp !== null) @unlink($reencodedTmp);
+                return ['path' => null, 'error' => 'Cloud storage is unavailable. Please try again.'];
+            }
+            if ($reencodedTmp !== null) @unlink($reencodedTmp);
+            return ['path' => $publicStored, 'error' => null];
+        }
         $dir = self::publicRoot() . '/' . $spec['category'];
         if (!self::ensureDirectory($dir, 0755)) {
             if ($reencodedTmp !== null) @unlink($reencodedTmp);
@@ -182,6 +204,12 @@ final class MemberFileService
     {
         if (!$storedPath) {
             return;
+        }
+        // R2-backed photo → drop the object too (its bytes never touched
+        // disk). deleteObject is a no-op for keys that were never stored.
+        if (MemberPhotoMediaService::isConfigured()
+            && MemberPhotoMediaService::isPhotoPath($storedPath)) {
+            MemberPhotoMediaService::deleteObject($storedPath);
         }
         $path = self::resolvePrivatePath($storedPath);
         if ($path === null && preg_match('#^uploads/members/photos/([a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp))$#D', $storedPath, $match)) {

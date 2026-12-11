@@ -22,6 +22,8 @@
 
 namespace App\Services;
 
+require_once __DIR__ . '/MemberPhotoMediaService.php';
+
 use mysqli;
 
 final class PhotoUploadService
@@ -167,16 +169,28 @@ final class PhotoUploadService
         // randomize the name; we use the same underlying logic but pass
         // through our own filename so sha256 remains stable.
         $randomName = bin2hex(random_bytes(16)) . '.' . $ext;
-        $publicDir  = self::publicPhotoRoot();
-        if (!self::ensureDir($publicDir, 0755)) {
-            return self::err(500, 'storage_unavailable', 'Photo storage directory is not writable.');
-        }
-        $targetPath = $publicDir . '/' . $randomName;
-        if (!move_uploaded_file($tmp, $targetPath)) {
-            return self::err(500, 'storage_failed', 'Could not save the uploaded photo.');
-        }
-        @chmod($targetPath, 0644);
         $webPath = 'uploads/members/photos/' . $randomName;
+        $targetPath = '';
+        $storedOnR2 = false;
+        if (MemberPhotoMediaService::isConfigured()) {
+            // R2 is the read path for member photos: PUT the bytes straight
+            // from this request to the bucket under the SAME key the DB
+            // stores, so the shared-hosting disk never sees the photo.
+            if (!MemberPhotoMediaService::storeFile($tmp, $webPath, $mime)) {
+                return self::err(500, 'storage_failed', 'Cloud storage is unavailable. Please try again.');
+            }
+            $storedOnR2 = true;
+        } else {
+            $publicDir  = self::publicPhotoRoot();
+            if (!self::ensureDir($publicDir, 0755)) {
+                return self::err(500, 'storage_unavailable', 'Photo storage directory is not writable.');
+            }
+            $targetPath = $publicDir . '/' . $randomName;
+            if (!move_uploaded_file($tmp, $targetPath)) {
+                return self::err(500, 'storage_failed', 'Could not save the uploaded photo.');
+            }
+            @chmod($targetPath, 0644);
+        }
 
         // ---------- Transaction ----------
         // Always open our own transaction. The route does not wrap us in
@@ -290,8 +304,12 @@ final class PhotoUploadService
             ];
         } catch (\Throwable $e) {
             if ($ownedTransaction) $conn->rollback();
-            // Remove the moved file since we didn't commit.
-            if (is_file($targetPath)) @unlink($targetPath);
+            // Remove the stored file since we didn't commit.
+            if ($storedOnR2) {
+                MemberPhotoMediaService::deleteObject($webPath);
+            } elseif (is_file($targetPath)) {
+                @unlink($targetPath);
+            }
             // The client gets a correlation reference, never the driver text:
             // a failed INSERT can carry the SQL statement, the table name and
             // the parameter values, and this message goes to the API response.
@@ -373,6 +391,11 @@ final class PhotoUploadService
         }
         $mime = self::detectMime($srcPath);
         $ext = self::ACCEPTED_MIMES[$mime] ?? null;
+        $declaredFormat = strtolower((string)($opts['format'] ?? ''));
+        if ($declaredFormat !== '' && 'image/' . $declaredFormat !== $mime) {
+            return self::err(415,'format_mismatch',
+                'Declared format ' . $declaredFormat . ' does not match actual content (' . $mime . ').');
+        }
         if ($ext === null) {
             return self::err(415,'invalid_image','File does not decode as WebP or JPEG.');
         }
@@ -387,18 +410,37 @@ final class PhotoUploadService
                 'error'=>null,'code'=>null];
         }
 
-        // Copy into public photos directory.
+        // Store into the public photos namespace (R2 when configured,
+        // shared-hosting disk otherwise). Direct-upload confirms pass
+        // already_stored + target_path: the bytes are already in R2 at
+        // that key, so nothing is copied — validations above still ran
+        // against the downloaded copy.
         $randomName = bin2hex(random_bytes(16)) . '.' . $ext;
-        $publicDir  = self::publicPhotoRoot();
-        if (!self::ensureDir($publicDir, 0755)) {
-            return self::err(500,'storage_unavailable','Photo storage directory is not writable.');
-        }
-        $targetPath = $publicDir . '/' . $randomName;
-        if (!copy($srcPath, $targetPath)) {
-            return self::err(500,'storage_failed','Could not save the photo.');
-        }
-        @chmod($targetPath, 0644);
         $webPath = 'uploads/members/photos/' . $randomName;
+        $targetPath = '';
+        $storedOnR2 = false;
+        if (!empty($opts['already_stored'])) {
+            $webPath = (string)($opts['target_path'] ?? '');
+            if ($webPath === '' || !MemberPhotoMediaService::isPhotoPath($webPath)) {
+                return self::err(400,'invalid_path','Invalid photo storage path.');
+            }
+            $storedOnR2 = true;
+        } elseif (MemberPhotoMediaService::isConfigured()) {
+            if (!MemberPhotoMediaService::storeFile($srcPath, $webPath, $mime)) {
+                return self::err(500,'storage_failed','Cloud storage is unavailable. Please try again.');
+            }
+            $storedOnR2 = true;
+        } else {
+            $publicDir  = self::publicPhotoRoot();
+            if (!self::ensureDir($publicDir, 0755)) {
+                return self::err(500,'storage_unavailable','Photo storage directory is not writable.');
+            }
+            $targetPath = $publicDir . '/' . $randomName;
+            if (!copy($srcPath, $targetPath)) {
+                return self::err(500,'storage_failed','Could not save the photo.');
+            }
+            @chmod($targetPath, 0644);
+        }
 
         $conn->begin_transaction();
         try {
@@ -478,7 +520,11 @@ final class PhotoUploadService
                 'path'=>$webPath,'receipt_id'=>$receiptId,'error'=>null,'code'=>null];
         } catch (\Throwable $e) {
             $conn->rollback();
-            if (is_file($targetPath)) @unlink($targetPath);
+            if ($storedOnR2) {
+                MemberPhotoMediaService::deleteObject($webPath);
+            } elseif (is_file($targetPath)) {
+                @unlink($targetPath);
+            }
             $ref = function_exists('reportInternalError')
                 ? reportInternalError('Photo save (airlock) failed', $e) : '';
             return self::err(500,'server_error',
@@ -502,6 +548,16 @@ final class PhotoUploadService
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         return $row ?: null;
+    }
+
+    /**
+     * Public idempotency lookup for the API routes (photo_presign /
+     * photo_confirm replay responses). Delegates to the private helper
+     * so both paths stay on one query.
+     */
+    public static function receiptByClientOpId(mysqli $conn, string $clientOpId): ?array
+    {
+        return self::findReceiptByOpId($conn, $clientOpId);
     }
 
     private static function findReceiptByOpId(mysqli $conn, string $clientOpId): ?array

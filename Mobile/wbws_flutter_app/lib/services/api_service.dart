@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
@@ -2257,6 +2258,193 @@ class ApiService {
       }
       return _handleError(e).withGeneration(generation);
     }
+  }
+
+  // ============================================================
+  // Direct-to-R2 photo upload: presign → PUT bytes straight to
+  // Cloudflare → photo_confirm (same receipt transaction as the
+  // multipart route). Falls back to uploadMemberPhoto() when the
+  // server predates these endpoints (404) or media storage is not
+  // configured (503 DIRECT_UPLOAD_UNAVAILABLE), so old servers and
+  // no-R2 deployments keep working unchanged.
+  // ============================================================
+  Future<ApiResponse> uploadMemberPhotoDirect({
+    required int memberId,
+    required PhotoUploadPayload payload,
+  }) async {
+    final generation = _requestGeneration;
+    final sentToken = _token;
+
+    List<int> bytes;
+    try {
+      bytes = await File(payload.localPath).readAsBytes();
+    } catch (e) {
+      return _handleError(e).withGeneration(generation);
+    }
+    if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+      return ApiResponse.error(
+              'Photo file is missing or larger than 2 MB.', 0, false)
+          .withGeneration(generation);
+    }
+
+    final meta = _photoMetaHeaders(payload);
+    final presign = await _postJsonGuarded(
+      Uri.parse('${AppConfig.apiBaseUrl}/members/$memberId/photo_presign'),
+      meta,
+      <String, dynamic>{'byte_size': bytes.length},
+      generation,
+      sentToken,
+    );
+    if (!presign.success) {
+      final code = presign.statusCode;
+      final errCode = presign.errorCode;
+      if (code == 404 ||
+          (code == 503 && errCode == 'DIRECT_UPLOAD_UNAVAILABLE')) {
+        // Older server build, or media storage off → multipart still works.
+        return uploadMemberPhoto(memberId: memberId, payload: payload);
+      }
+      return presign; // 429 / 5xx / network → the worker's normal retry path
+    }
+
+    final pData = presign.data is Map
+        ? Map<String, dynamic>.from(presign.data as Map)
+        : <String, dynamic>{};
+    final uploadUrl = pData['upload_url'] as String?;
+    final path = pData['path'] as String?;
+    final contentType =
+        (pData['content_type'] as String?) ?? 'application/octet-stream';
+    if (uploadUrl == null || uploadUrl.isEmpty || path == null) {
+      // Defensive: malformed ticket → use the proven multipart route.
+      return uploadMemberPhoto(memberId: memberId, payload: payload);
+    }
+
+    // PUT the bytes straight to R2. No Authorization header — the signed
+    // URL IS the credential; Content-Type must match the signed value.
+    try {
+      final put = await http
+          .put(
+            Uri.parse(uploadUrl),
+            headers: <String, String>{'Content-Type': contentType},
+            body: bytes,
+          )
+          .timeout(Duration(seconds: payload.timeoutSeconds));
+      if (put.statusCode < 200 || put.statusCode >= 300) {
+        return ApiResponse.error(
+                'Could not store the photo (storage returned ${put.statusCode}).',
+                put.statusCode,
+                false)
+            .withGeneration(generation);
+      }
+    } catch (e) {
+      return _handleError(e).withGeneration(generation);
+    }
+
+    final confirm = await _postJsonGuarded(
+      Uri.parse('${AppConfig.apiBaseUrl}/members/$memberId/photo_confirm'),
+      meta,
+      <String, dynamic>{'path': path},
+      generation,
+      sentToken,
+    );
+    if (!confirm.success) return confirm;
+
+    // Carry the P7 pairing key from the presign response when confirm
+    // (often a replay) didn't echo it, so the worker can store it either way.
+    final cData = confirm.data;
+    if (cData is Map &&
+        cData['photo_hmac_key'] == null &&
+        pData['photo_hmac_key'] != null) {
+      return ApiResponse(
+        success: true,
+        message: confirm.message,
+        data: <String, dynamic>{
+          ...cData,
+          'photo_hmac_key': pData['photo_hmac_key'],
+          if (pData['photo_pairing_new'] != null)
+            'photo_pairing_new': pData['photo_pairing_new'],
+        },
+        statusCode: confirm.statusCode,
+        refreshOutcome: confirm.refreshOutcome,
+        requestGeneration: confirm.requestGeneration,
+      );
+    }
+    return confirm;
+  }
+
+  /// X-Photo-* + Idempotency headers shared by presign and confirm —
+  /// identical to what the multipart route reads.
+  Map<String, String> _photoMetaHeaders(PhotoUploadPayload payload) {
+    return <String, String>{
+      'Idempotency-Key': payload.clientOpId,
+      'X-Photo-Field': payload.field,
+      'X-Photo-SHA256': payload.sha256,
+      'X-Photo-Taken-At': payload.takenAt.toUtc().toIso8601String(),
+      'X-Photo-Device-Id': payload.deviceId,
+      'X-Photo-Format': payload.format,
+      'X-Photo-Width': '${payload.width}',
+      'X-Photo-Height': '${payload.height}',
+      if (payload.operatorAdminId != null)
+        'X-Photo-Operator-Id': '${payload.operatorAdminId}',
+    };
+  }
+
+  /// JSON POST with the same 401 → refresh → retry dance as
+  /// uploadMemberPhoto; network errors become classified ApiResponses.
+  Future<ApiResponse> _postJsonGuarded(
+    Uri uri,
+    Map<String, String> extraHeaders,
+    Map<String, dynamic> body,
+    int generation,
+    String? sentToken,
+  ) async {
+    try {
+      return await _postJsonWithRefresh(
+          uri, extraHeaders, body, generation, sentToken);
+    } catch (e) {
+      if (!_generationIsCurrent(generation)) {
+        return ApiResponse.superseded(generation);
+      }
+      return _handleError(e).withGeneration(generation);
+    }
+  }
+
+  Future<ApiResponse> _postJsonWithRefresh(
+    Uri uri,
+    Map<String, String> extraHeaders,
+    Map<String, dynamic> body,
+    int generation,
+    String? sentToken,
+  ) async {
+    Future<http.Response> send() async {
+      final hs = _headers(withAuth: true);
+      hs.addAll(extraHeaders);
+      return http.post(uri, headers: hs, body: jsonEncode(body));
+    }
+
+    var response = await send();
+    if (!_generationIsCurrent(generation)) {
+      return ApiResponse.superseded(generation);
+    }
+    AuthRefreshOutcome? refreshOutcome;
+    if (response.statusCode == 401) {
+      refreshOutcome = await _refreshAfterUnauthorized(sentToken);
+      if (!_generationIsCurrent(generation) ||
+          refreshOutcome == AuthRefreshOutcome.scopeChanged ||
+          refreshOutcome == AuthRefreshOutcome.superseded) {
+        return ApiResponse.superseded(generation);
+      }
+      if (refreshOutcome == AuthRefreshOutcome.sameScope) {
+        response = await send();
+      } else if (refreshOutcome == AuthRefreshOutcome.rejected) {
+        await _notifyIfRefreshRejected();
+      }
+    }
+    if (!_generationIsCurrent(generation)) {
+      return ApiResponse.superseded(generation);
+    }
+    return _handleResponse(response)
+        .withRefreshOutcome(refreshOutcome)
+        .withGeneration(generation);
   }
 }
 

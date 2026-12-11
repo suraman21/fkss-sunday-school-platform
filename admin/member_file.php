@@ -5,6 +5,7 @@
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/backend/services/MemberFileService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 
 requireAuth();
 if (!hasRole(['super_admin', 'school_admin', 'info_dept', 'hr_dept'])) {
@@ -36,7 +37,21 @@ $stmt->execute();
 $row = $stmt->get_result()->fetch_assoc();
 $stmt->close();
 
-$path = $row ? \App\Services\MemberFileService::resolvePrivatePath((string)($row['stored_path'] ?? '')) : null;
+$storedValue = (string)($row['stored_path'] ?? '');
+
+// R2-backed guardian photo: hand the browser a short-lived signed GET
+// instead of streaming the bytes through PHP (same idea as hymn audio).
+// head() first, so a not-yet-backfilled object falls through to the
+// local-disk path below — serving works in both worlds.
+if ($row && \App\Services\MemberPhotoMediaService::isConfigured()) {
+    $signed = \App\Services\MemberPhotoMediaService::signedGetUrl($storedValue, 300);
+    if ($signed !== '' && \App\Services\MemberPhotoMediaService::head($storedValue)['exists']) {
+        header('Location: ' . $signed, true, 302);
+        exit;
+    }
+}
+
+$path = $row ? \App\Services\MemberFileService::resolvePrivatePath($storedValue) : null;
 $mime = $path ? \App\Services\MemberFileService::mimeForPath($path) : null;
 if ($path === null || $mime === null) {
     http_response_code(404);

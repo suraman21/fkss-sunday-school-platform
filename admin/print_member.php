@@ -7,6 +7,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/backend/ethiopian_date.php';
 require_once __DIR__ . '/backend/services/MemberCodeFormat.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 require_once __DIR__ . '/backend/services/MemberTypeService.php';
 
 // SECURITY (IDOR fix): full member dossier (PII incl. guardian contacts and
@@ -41,6 +42,8 @@ $m['age_group'] = $m['age_group'] ?? '';
 function fixPath($path) {
     if (empty($path)) return '';
     if (strpos($path, 'http') === 0) return $path;
+    $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+    if ($r2 !== '') return $r2;
     $path = ltrim($path, '/');
     if (strpos($path, 'uploads/') === 0) return '/admin/' . $path;
     return '/' . $path;
