@@ -2,9 +2,10 @@
 
 **Protocol:** Master Codebase Understanding / System Archaeology Prompt (§32 sections A–V)
 **Repository:** `suraman21/fkss-sunday-school-platform`
-**Branch / commit analysed:** `arena/47fd4776-fkss-sunday-school-platform` @ `0c653efd8177ae4ce9d969f91f146496fef34012` (`fix(branding): use validateCsrf() and real system_branding columns…`, 2026-11-22)
-**Method:** read-only source inspection of the checkout (no runtime, no database, no network, no production access). No file was modified, refactored, or fixed.
-**Repository size (VERIFIED, `git ls-files`):** 3 730 tracked files; 2 035 PHP (491 first-party after excluding `vendor/`, nested `vendor/`, `id_cards/libs/` → 222 033 LOC), 272 Dart (88 102 LOC), 263 Python (60 053 LOC), 108 SQL (9 407 LOC in `sql/`), 145 Markdown, 69 JS.
+**Branch / commit analysed:** `arena/0414de96-fkss-sunday-school-platform` @ `a214ced` (`Merge pull request #121 from suraman21/arena/6cf88512-fkss-sunday-school-platform`), 2026-12-11
+**Prior report:** this file was originally produced on branch `arena/47fd4776` @ `0c653efd` (2026-11-22). **That base commit is NOT present in this clone** (single-commit shallow history: `git log` shows only `a214ced`), so the two revisions could not be diffed. This revision therefore (a) re-verified the prior report's headline counts directly against current source — see **§0.1 Re-verification log** — and (b) refreshes every count that drifted, while leaving the prior report's function-level, workflow-level and mismatch findings intact where this session found no contradicting evidence.
+**Method:** read-only source inspection of the checkout (no runtime, no database, no network, no production access). No application file was modified, refactored, or fixed; the only write was this report.
+**Repository size (VERIFIED, `git ls-files`, 2026-12-11):** 3 925 tracked files; 2 127 PHP total — 516 first-party excluding `vendor/`, `id_cards/libs/`, `tests/`, `docs/` (225 612 LOC); under the wider exclusion (vendor + id_cards/libs only) 583 files / 247 648 LOC (the prior report recorded 491 / 222 033 with an unstated narrower variant of this filter; without its base commit the delta mixes method with growth — NOT VERIFIED as pure growth), 272 Dart (88 715 LOC), 281 Python (66 840 LOC), 118 SQL under `sql/` (10 644 LOC; 108 of them numbered migrations), 163 Markdown (102 of them under `docs/`), 80 first-party JS.
 
 > **STATUS: ANALYSIS INCOMPLETE.**
 > The global architecture, every entry-point class, the trust/authorization model, the schema inventory and about a dozen end-to-end workflows are verified from source. The remaining unverified areas are listed explicitly in **§T** and in the **analysis queue** below. Per §36 nothing is silently skipped; anything not traced is marked **UNKNOWN — NOT VERIFIED FROM SOURCE** or **INFERENCE — REQUIRES VERIFICATION**.
@@ -19,18 +20,55 @@
 | 2 | Bootstrap & configuration | `config.php` (973 L), `school_config.php`, `branding_defaults.php`, `env.example.php`, `.htaccess` ×4 | **COMPLETE** |
 | 3 | Web session auth + page authorization | `admin/backend/login.php`, `backend/core/browser.php`, `admin/access_control.php`, `AdminSessionGuard` | **COMPLETE** |
 | 4 | Dashboard routing & shells | `admin/dashboard.php`, `admin/dashboards/*` (16), `frontend/pages/*`, `frontend/layouts/base.php` | **COMPLETE (routing/shell level only)** — dashboard internals ~23 100 LOC only spot-read |
-| 5 | Mobile REST layer | `api/v1/index.php`, `core/*` (7), `routes/*` (20) | **COMPLETE for routing/auth/envelope**, **PARTIAL for per-action bodies** |
-| 6 | Admin AJAX layer | 52 `admin/api_*.php` (21 086 LOC) | **PARTIAL** — 14 files read in detail, the rest classified by dispatch/guards only |
-| 7 | Service layer | 111 `admin/backend/services/*.php` (51 393 LOC) | **PARTIAL** — 30 services inspected at symbol/contract level |
-| 8 | ACM (activation/device/office) | `acm/src` (32 PHP files, 17 contracts), `admin/api_acm.php`, 8 `admin/acm_*.php` | **PARTIAL** — policy, ticket state machine, provisioner, autoload verified; crypto/tests not audited |
-| 9 | Database | `sql/` (98 numbered files), `sql/legacy/`, runtime DDL | **COMPLETE at inventory level** (136 distinct tables recomputed), **NOT VERIFIED as deployed** |
+| 5 | Mobile REST layer | `api/v1/index.php`, `core/*` (7), `routes/*` (22 files; 20 routed resources) | **COMPLETE for routing/auth/envelope**, **PARTIAL for per-action bodies** |
+| 6 | Admin AJAX layer | 53 `admin/api_*.php` (22 178 LOC) | **PARTIAL** — 14 files read in detail, the rest classified by dispatch/guards only |
+| 7 | Service layer | 118 `admin/backend/services/*.php` (54 869 LOC) + `services/Acm/` (4) | **PARTIAL** — 30 services inspected at symbol/contract level |
+| 8 | ACM (activation/device/office) | `acm/src` (39 PHP files, 17 contracts), `acm/tests` (12), `admin/api_acm.php`, 11 `admin/acm_*.php` | **PARTIAL** — policy, ticket state machine, provisioner, autoload verified; crypto/tests not audited |
+| 9 | Database | `sql/` (108 numbered files, `001`–`109`), `sql/legacy/`, runtime DDL | **COMPLETE at inventory level** (143 distinct tables recomputed 2026-12-11), **NOT VERIFIED as deployed** |
 | 10 | Mobile Flutter app | `lib/` (177 Dart files, 18 screen folders, 84 services) | **PARTIAL** — bootstrap, session coordinator, local DB, API client, nav/config verified; per-screen flows not traced |
 | 11 | Cron / CLI / operator tooling | `admin/backend/cron_*`, `admin/tools/*`, `monitor/uptime_cron.php`, `scripts/*` | **COMPLETE at entry/guard level** |
 | 12 | Integrations | Telegram (13 services + webhook), R2/SigV4, AI providers, APK distribution | **COMPLETE for transport & contract**, PARTIAL for Telegram conversation state machine |
-| 13 | Testing & quality gates | `tests/` (342 files), `Mobile/.../test` (94) | **COMPLETE at inventory level**, individual assertions not audited |
-| 14 | Documentation consistency | `docs/` (101 files incl. 22 accepted ADRs 0001–0022) vs source | **COMPLETE for the checked claims; 13 mismatches recorded (§U)** |
+| 13 | Testing & quality gates | `tests/` (361 files), `Mobile/.../test` (94) | **COMPLETE at inventory level**, individual assertions not audited |
+| 14 | Documentation consistency | `docs/` (170 files incl. 24 accepted ADRs 0001–0024) vs source | **COMPLETE for the checked claims; 13 mismatches recorded (§U), re-confirmed 2026-12-11** |
 
 Confidence vocabulary used below: **VERIFIED** (directly in source) · **HIGH CONFIDENCE** · **INFERENCE** · **UNKNOWN**.
+
+### 0.1 Re-verification log — session 2026-12-11 (`a214ced`)
+
+The prior revision's headline claims were re-executed against this checkout with the report's own reproduction commands. Verdicts: **UNCHANGED** (claim still holds), **DRIFTED** (source grew/changed; refreshed value below), **METHOD** (difference may be counting method, not growth — base commit unavailable).
+
+| Prior claim (2026-11-22, `0c653efd`) | Recomputed 2026-12-11 (`a214ced`) | Verdict |
+|---|---|---|
+| `git ls-files` = 3 730 | 3 925 (+195) | DRIFTED |
+| `ROLE_MAP` = 116 entries | **117** | DRIFTED (+1) |
+| `admin/api_*.php` = 52 files / 21 086 LOC | **53 files / 22 178 LOC** | DRIFTED (+1 file, +1 092 LOC) |
+| 8 `api_*` files intentionally outside `ROLE_MAP` | same 8 (`api_ai, api_guardians, api_mobile, api_notifications, api_school_calendar, api_settings, api_telegram_registration, api_year_context`) | UNCHANGED |
+| `ROLE_MAP` covers 44 of 52 `api_*`, 32 of 47 non-API pages; 99 `admin/*.php` total | **45 of 53** `api_*`; **32 of 50** non-API pages; **103** `admin/*.php` total | DRIFTED |
+| services = 111 top-level (+4 `Acm/`) / 51 393 LOC | **118 (+4) / 54 869 LOC** | DRIFTED (+7 files) |
+| `admin/acm_*.php` = 7 | **11** | DRIFTED (+4 console pages) |
+| `admin/` = 809 files | **823** | DRIFTED |
+| dashboards = 16 files / 23 108 LOC (hr-dept 4 974, info-dept 4 504) | 16 files / **23 154** LOC (hr-dept **4 981**, info-dept **4 543**); `sections/` adds 1 717 | DRIFTED (minor) |
+| `sql/` = 98 numbered files, `001`–`097` (gaps 047/061; dupes 081/082/091) | **108 numbered files, `001`–`109`** (gaps **047/061/105/106**; dupes 081/082/091) | DRIFTED (+10) |
+| 138 `CREATE TABLE` statements / 136 distinct / 56 files | **145 / 143 / 62** | DRIFTED (+7 tables) |
+| `FOREIGN KEY` = 68 declared across 136 tables | 74 `FOREIGN KEY` mentions in `sql/` across 143 tables (lexical recount) | DRIFTED |
+| `$routeMap` = 18 resources | **20** (`+learning`, `+my`) | DRIFTED (+2) |
+| `api/v1/routes/*` = 20 files | **22** (2 are `require`d by parents, not routed directly — still true) | DRIFTED (+2) |
+| `api/v1/core/acl.php` = 284 L | **419 L** | DRIFTED (+135) |
+| `api/v1/core/middleware.php` = 519 L | 522 L | DRIFTED (minor) |
+| `$validRoles` = 16 | **16** | UNCHANGED |
+| 13 `FEATURE_*` flags (2 default-off) | **13** (same two default-off) | UNCHANGED |
+| `config.php` 973 L; `admin/backend/login.php` 120 L; `routes/attendance.php` 832 L; `routes/grades.php` 1 486 L; `telegram-webhook.php` 128 L; `core/response.php` 169 L; `core/auth.php` 400 L | same | UNCHANGED |
+| `tests/` = 342 files (224 Python in `security/`) | **361 files (242 Python in `security/`)**; 274 Python overall | DRIFTED (+19) |
+| Flutter tests = 94; Dart = 272 files | **94 / 272** (Dart LOC 88 102 → 88 715) | UNCHANGED (count) |
+| `docs/` = 101 files, 22 ADRs | **170 files / 102 `.md`, 24 ADRs** (`docs/adr/0001`–`0024` + README) | DRIFTED |
+| `frontend/js` = 8 files | **9** | DRIFTED (+1) |
+| `admin/js` = 40 files | **44** | DRIFTED (+4) |
+| `vendor/` = 1 669 files; `Mobile/…` = 487 files | 1 669 / **480** | UNCHANGED / DRIFTED (−7) |
+| CI `backend-checks` = 7 jobs | **8 jobs** — `+members-phpunit` (Members app PHPUnit) | DRIFTED (+1) |
+| `pubspec.yaml` = `1.8.5+48` | `1.8.5+48` | UNCHANGED |
+| U1–U5 documentation mismatches (README 1.7.5+42; API.md "17 resources"/"46 files"; ROLES doc "15 roles"/"101 entries") | **all still present and several widened**: API.md still says 17 while `$routeMap` now holds **20**; API.md still says 46 vs **53**; ROLES doc still says 101 vs **117** | RE-CONFIRMED (§U updated) |
+
+**New material found in this checkout (not in the prior revision's baseline):** migrations `091`–`109` (ACM S9–S13: staff-enrollment requests, guardian-link verification, ticket open-guard, OTP attempts/selector fix, detection & refusals, person-identity uniqueness, pending-expiry events, self-service requests, request bindings; Telegram v2 state machine + candidate-decision repair; members tier/status compat; mobile photo uploads + device pairing; mezmur class attendance; member section periods); mobile routes `learning` (Members App lessons, member-role self-only) and `my` (self profile/attendance/grades — deliberately id-less to avoid IDOR, per its header); `admin/api_import_members.php` (2026-12 marker in header); 4 extra ACM console pages; `MembersLearningPath`, `MezmurClassService` and 5 other services carry 2026-11/12 markers.
 
 ---
 
@@ -41,7 +79,7 @@ Confidence vocabulary used below: **VERIFIED** (directly in source) · **HIGH CO
 It serves **four distinct client populations through four different contracts**:
 
 1. **Public web visitors** — `index.php` (marketing site fed by `cms_*` tables), `member.php` (`/verify-member` QR verification landing page), `public_gallery.php` (public photo API that also streams image bytes), `register_submit.php` (public enquiry *leads*, not member creation).
-2. **Staff in a browser** — `/admin/*.php` (~99 pages + 52 AJAX endpoints), `/frontend/pages/*` (newer shell pages), `/backend/*` (compatibility shims). One PHP session, one CSRF token, server-side role map.
+2. **Staff in a browser** — `/admin/*.php` (103 pages + 53 AJAX endpoints), `/frontend/pages/*` (newer shell pages), `/backend/*` (compatibility shims). One PHP session, one CSRF token, server-side role map.
 3. **Android staff app** — `/api/v1/{resource}/{id}/{action}` with a **custom HMAC bearer token** (not JWT) and rotating refresh sessions, plus a large offline-first SQLite layer on the device.
 4. **Operators / schedulers** — CLI-only scripts (backup, failure reconciliation, retention, guardian backfill, uptime probes) and one **public webhook** (`api/telegram-webhook.php`) that accepts Telegram updates for a review-only registration intake.
 
@@ -85,29 +123,29 @@ It serves **four distinct client populations through four different contracts**:
 ├── public_gallery.php         public gallery JSON API + image byte streaming (WBWS_API_REQUEST)
 ├── register_submit.php        public enquiry form → cms_registration_submissions
 ├── browser_page.php           finite slug dispatcher → BrowserPageRoutes
-├── admin/                     staff web app (809 files)
+├── admin/                     staff web app (823 files)
 │   ├── index.php login screen · dashboard.php role router · access_control.php guard
-│   ├── api_*.php              52 AJAX/JSON endpoints (21 086 LOC)
-│   ├── dashboards/            16 role dashboards (23 108 LOC; hr-dept 4 974, info-dept 4 504, edu_dept 4 426)
+│   ├── api_*.php              53 AJAX/JSON endpoints (22 178 LOC)
+│   ├── dashboards/            16 role dashboards (23 154 LOC; hr-dept 4 981, info-dept 4 543, edu_dept 4 426)
 │   ├── backend/               login, cron*, workflow.php, academic_year.php, calendar, ethiopian_date,
-│   │   ├── services/          111 service classes (51 393 LOC) + services/Acm/ (4)
+│   │   ├── services/          118 service classes (54 869 LOC) + services/Acm/ (4)
 │   │   └── pdf/tcpdf          vendored PDF engine
-│   ├── components/ js/ css/ id_cards/ tools/ uploads/ var/search/ acm_*.php (7)
+│   ├── components/ js/ css/ id_cards/ tools/ uploads/ var/search/ acm_*.php (11)
 ├── backend/                   compatibility layer: api/*.php shims (21) → admin/, auth/, core/browser.php
 ├── api/
 │   ├── index.php              404 JSON (no listing)
 │   ├── telegram-webhook.php   public webhook, secret-header authenticated
-│   └── v1/                    mobile REST: index.php router, core/ (7), routes/ (20), tests/
-├── frontend/                  newer shells: pages/ (6), layouts/base.php, js/ (8)
+│   └── v1/                    mobile REST: index.php router, core/ (7), routes/ (22 → 20 resources), tests/
+├── frontend/                  newer shells: pages/ (6), layouts/base.php, js/ (9)
 ├── app/                       retired PWA tombstone (index.php/html, kill-switch sw.js)
 ├── themes/                    fkss (active), wbss (fallback), design-system.css, components.css
 ├── monitor/                   error_monitor.php (auto-included by config), index.php (step-up gated), uptime_cron.php
 ├── acm/                       SSMS\Acm\ package: contracts/, Activation/, Device/, Accounts/, Office/, Policy/, tests
-├── sql/                       98 numbered migrations 001–097 (+ gaps/duplicates), preflight/, legacy/
-├── tests/                     342 files: security/ (224 py), e2e/ (Playwright + PHP walkthroughs), smoke/, audit/
-├── docs/                      101 files: ADRs 0001–0022, ARCHITECTURE, API, DATABASE, ROLES_AND_PERMISSIONS, SECURITY, OPERATIONS, reports/
+├── sql/                       108 numbered migrations 001–109 (+ gaps 047/061/105/106, duplicate prefixes 081/082/091), preflight/, legacy/
+├── tests/                     361 files: security/ (242 py), e2e/ (Playwright + PHP walkthroughs), smoke/, audit/
+├── docs/                      170 files (102 .md): ADRs 0001–0024, ARCHITECTURE, API, DATABASE, ROLES_AND_PERMISSIONS, SECURITY, OPERATIONS, reports/
 ├── scripts/                   operator CLI (live URL checks, migration numbering, mojibake, deploy)
-├── Mobile/wbws_flutter_app/   Flutter app (487 files)
+├── Mobile/wbws_flutter_app/   Flutter app (480 files)
 └── vendor/                    committed Composer libs (1 669 files)
 ```
 
@@ -151,7 +189,7 @@ https://<host>/api/v1/<resource>/<id>/<action>
   → core/response.php, database.php (defines WBWS_API_REQUEST, loads config.php), auth.php, acl.php, middleware.php
   → set_exception_handler + register_shutdown_function → stable JSON 500
   → handleCors() (origin allowlist SITE_URL / http://domain / https://www.domain; no wildcard; OPTIONS→204)
-  → $routeMap[resource] (18) → FeatureGate::forApiResource (attendance|grades|mezmur) → routes/<file>.php
+  → $routeMap[resource] (20) → FeatureGate::forApiResource (attendance|grades|mezmur) → routes/<file>.php
   → apiRequireAuth() → verifyTokenState() (HMAC + exp) → apiRevalidateAuthorizationScope (role, authorization_version, username, full_name)
   → route-specific role helpers (acl.php) → services (shared with web) → ok()/err()/paginated()
 ```
@@ -195,9 +233,9 @@ Each module: responsibility → key files/symbols → verified behaviour → gap
 - `admin/app_session.php`: **410 retired** phone↔web bridge.
 - `admin/api_mobile.php`: **410 retired** legacy token API (7 statements; does *not* load `config.php`, so the `WBWS_API_REQUEST` comment in `access_control.php` L22/L54 is stale — see §U).
 
-### E.3 Page authorization (`admin/access_control.php`, 360 L)
+### E.3 Page authorization (`admin/access_control.php`, 370 L)
 Order of checks (VERIFIED): CLI skip → `WBWS_API_REQUEST` skip → only `/admin/` and `/backend/` paths guarded → deployment-only denial (`migrations/`, `get_schema.php`, `qr_diagnostic.php`, `leak_detector.php` → 404) → `PUBLIC_PAGES` (index, login, logout, app_session, theme, manifest) → login required → `ROLE_MAP[basename]` membership → `FeatureGate::forAdminRequest()`.
-- `ROLE_MAP` has **116 entries** covering **16 roles** (recomputed); every key maps to an existing tracked file. All 99 `admin/*.php` page files were cross-checked against the map or against in-file role logic: `ROLE_MAP` covers **32 of 47** non-`api_` pages and **44 of 52** `api_*` files. The remaining 15 non-`api_` files were each read: 5 public (`index.php`, `dashboard.php` self-guards by role, `logout.php`, `app_session.php` 410, `theme.php`), 2 never served directly (`config.php`, `access_control.php`), 2 denied by guard + `.htaccess` (`get_schema.php`, `leak_detector.php`), and 6 with their own role logic (`account.php`, `school_calendar.php` via `SchoolCalendarService::READ_ROLES/WRITE_ROLES`, `telegram_registration.php` SA/HR, `telegram_attachment.php` HR only, `acm_staff_enroll.php` via `AcmPolicy::consoleRoles()`, `profile_image.php` login-only self-service). **Reachability conclusion: no `admin/` page was found reachable by an arbitrary authenticated role without a further check** — a per-file claim, not a centrally enforced invariant (§S item 5, §T.5).
+- `ROLE_MAP` has **117 entries** covering **16 roles** (recomputed 2026-12-11; the prior revision saw 116); every key maps to an existing tracked file. All 103 `admin/*.php` page files were cross-checked against the map or against in-file role logic: `ROLE_MAP` covers **32 of 50** non-`api_` pages and **45 of 53** `api_*` files (the 8 `api_*` files outside the map are listed below and are unchanged since the prior revision). The remaining 15 non-`api_` files were each read: 5 public (`index.php`, `dashboard.php` self-guards by role, `logout.php`, `app_session.php` 410, `theme.php`), 2 never served directly (`config.php`, `access_control.php`), 2 denied by guard + `.htaccess` (`get_schema.php`, `leak_detector.php`), and 6 with their own role logic (`account.php`, `school_calendar.php` via `SchoolCalendarService::READ_ROLES/WRITE_ROLES`, `telegram_registration.php` SA/HR, `telegram_attachment.php` HR only, `acm_staff_enroll.php` via `AcmPolicy::consoleRoles()`, `profile_image.php` login-only self-service). **Reachability conclusion: no `admin/` page was found reachable by an arbitrary authenticated role without a further check** — a per-file claim, not a centrally enforced invariant (§S item 5, §T.5); re-verified for the count on 2026-12-11, but the *per-action* audit of the 8 open `api_*` files was not re-run (still the prior revision's reading).
 - **8 `api_*` files are intentionally not in `ROLE_MAP`**: `api_ai`, `api_guardians`, `api_mobile`, `api_notifications`, `api_school_calendar`, `api_settings`, `api_telegram_registration`, `api_year_context`. Each was checked for in-file role logic: `api_guardians` (write: SA/AD/HR, read: +INFO), `api_school_calendar` (`SchoolCalendarService::READ_ROLES/WRITE_ROLES`), `api_notifications` (role list + `NotificationCenterService::canAnnounce/canMessage`), `api_ai` (`super_admin` for config actions, role-scoped insights), `api_settings` (`$settingsPrivilegedActions` limited to SA/AD/INFO/HR), `api_telegram_registration` (SA/HR + action allowlists), `api_year_context` (self-service, writes blocked while viewing a past year). `api_mobile` is retired. **Net: none of these relies on "logged-in only"; each was read, but there is no central test that would catch a future regression.**
 - `_ac_deny()` returns 401 `session_expired` JSON for AJAX and a redirect otherwise.
 
@@ -210,11 +248,11 @@ Order of checks (VERIFIED): CLI skip → `WBWS_API_REQUEST` skip → only `/admi
 - Router (`index.php`, 170 L): route from `_route` → `path` → `PATH_INFO`; `ping` answers without DB; unknown resource → 404 listing available resources; feature-gated resources → 403; missing route file → 501; unmatched method/action → 404.
 - Envelope (`core/response.php`): `ok()` → `{"status":"success","data":…}`; `err()` → `{"status":"error","message":…, …extra}`; `apiSendJson` adds `X-Request-Id` (and echoes `X-Client-Attempt-Id`); `paginated()`; `getBody($maxBytes)` with 413 guard applied to JSON **and** form fallback.
 - Auth (`core/auth.php`): `createToken` builds `base64url(json).hash_hmac('sha256', …, API_TOKEN_SECRET)`; `API_TOKEN_EXPIRY 900`, `API_REFRESH_EXPIRY 90 days`, `API_LEGACY_TOKEN_EXPIRY 30 days`; `verifyTokenState` compares with `hash_equals`; `apiRevalidateAuthorizationScope` re-reads `users` and fails 503 `AUTH_REVALIDATION_UNAVAILABLE` / 401 `ACCOUNT_REMOVED` / 401 `ACCOUNT_DISABLED` / 401 `AUTH_SCOPE_REFRESH_REQUIRED` / 401 `AUTH_SCOPE_CHANGED` / 409 `PROFILE_CLAIMS_CHANGED`.
-- ACL (`core/acl.php`, 284 L): role sets + class-scope helpers (`apiUserAssignedToClass`, `apiRequireClassAccess`, `apiTeacherCanSeeMember`), parent-scope helpers (`apiParentCanSeeMember`, `apiParentChildren`), and row projections (`apiMemberSafeRow`, `apiMemberStaffRow`, `apiRosterStudentRow`, `apiPhotoUrl`).
+- ACL (`core/acl.php`, 419 L — grew from 284 L in the prior revision; growth not individually traced): role sets + class-scope helpers (`apiUserAssignedToClass`, `apiRequireClassAccess`, `apiTeacherCanSeeMember`), parent-scope helpers (`apiParentCanSeeMember`, `apiParentChildren`), self-scope helpers (`apiParentGuardianId`, `apiSelfMemberId`, `apiAccountPendingActivation`), and row projections (`apiMemberSafeRow`, `apiMemberStaffRow`, `apiRosterStudentRow`, `apiPhotoUrl`).
 - Middleware: origin-allowlisted CORS (no wildcard, no blanket ACAO), `Access-Control-Allow-Headers` enumerating the app's custom headers, `X-API-Version: 1.0`, CSP `frame-ancestors 'none'`, plus idempotency helpers (`apiIdempotencyKey/Begin`) and rate-limit helper.
-- 18 resources: `auth, acm, members, attendance, classes, dashboard, teachers, enrollment, subjects, users, grades, app, telemetry, mezmur, hr, notifications, sync, timetable`. `attendance_warnings.php` and `assessment_followups.php` exist as files but are included by `attendance.php` / `grades.php` (not routed directly).
+- **20 resources** (2026-12-11 recount; 18 at the prior revision): `auth, acm, members, attendance, classes, dashboard, teachers, enrollment, subjects, users, grades, app, telemetry, mezmur, hr, notifications, sync, timetable, learning, my`. The two newest — `learning` (Members App lessons; member-role, self-only via `apiSelfMemberId`, no id accepted from the request) and `my` (self profile / attendance / grades; deliberately id-less so `/members/{id}` never needs a "selfhood" exception) — are documented in their route headers as IDOR-avoidance designs. `attendance_warnings.php` and `assessment_followups.php` exist as files but are included by `attendance.php` / `grades.php` (not routed directly) — re-confirmed by grep on 2026-12-11.
 
-### E.6 Admin AJAX layer (52 endpoints)
+### E.6 Admin AJAX layer (53 endpoints)
 Dispatch style is per-file `switch ($action)` over `$_REQUEST`/`$_POST` with `requirePostActions()` + `requireCsrfForPost()` helpers from `config.php` (L571–611). Representative verified contracts:
 - `api_attendance.php` — 7 actions (`get_class_attendance`, `save_attendance`, `scan_member`, `get_attendance_summary`, `get_class_history`, `export_history`, `get_daily_stats`); closures enforce teacher class scope (`teacher_assignments`, `is_active=1 OR status='active'`), refuse future dates (422), and require a **class day** via `SchoolCalendarService::classDayStatus` (45-day backdate window, day-off, holiday, configured working days).
 - `api_education.php` (2 800 L) — the widest surface: action allowlists, `requirePostActions`, per-action feature gates, three authorization tiers (year lifecycle = SA/AD only; term lifecycle = SA/AD/EDU; class/enrolment management = SA/AD/EDU; teachers get read + `record_grade`/`record_attendance`), and explicit `hr_dept` restriction to `get_classes`.
@@ -223,7 +261,7 @@ Dispatch style is per-file `switch ($action)` over `$_REQUEST`/`$_POST` with `re
 - `api_app_release.php` — `get_release`, `save_config`, `upload_preflight`, `upload_chunk`, `upload_status`, `assemble_chunks`, `cancel_upload`, `upload_apk`, `delete_apk` (all SA via `ROLE_MAP`; typed "DELETE APK"/"FORCE UPDATE" phrases).
 - `api_telegram_registration.php` / `admin/telegram_registration.php` — SA (setup) / HR (review) split, 12+ actions, schema probes on `information_schema`, `telegram_audit_log` writes.
 
-### E.7 Service layer (`admin/backend/services/`, 111 classes)
+### E.7 Service layer (`admin/backend/services/`, 118 top-level classes + `services/Acm/` (4))
 Grouped by concern (all VERIFIED to exist; contract level verified for the ones named):
 - **Identity & members:** `MemberRegistrationPolicy`, `MemberDirectoryService`, `MemberDuplicateService`, `MemberCanonicalIdentityService`, `AmharicIdentityNormalizer`, `IdentityCodeService`, `MemberCodeFormat`, `MemberTypeService`, `MemberCategory`, `MemberAge`, `MemberSearchService` (TNTSearch, file index under `admin/var/search`, `$directoryCutover` kill switch), `EthiopicSearchTokenizer`, `MemberImportService`, `MemberExportService`, `MemberFileService`, `MemberReportService`/`MemberReportRenderer`, `GuardianService`/`GuardianMatchService` (family link, merge, verification, siblings), `IdentityMigrationService`.
 - **Academic:** `EnrollmentService`, `AssignmentService`, `TimetableService`, `SubjectDurationPolicy`, `AssessmentTypeService`, `AssessmentFollowupService`, `AcademicYearActivation`, `SchoolCalendarService`, `EducationAnalyticsService`, `AcademicIntelligenceService`, `AcademicTrackingService`, `ReportCardService`, `EducationLabels`.
@@ -233,9 +271,9 @@ Grouped by concern (all VERIFIED to exist; contract level verified for the ones 
 - **Platform:** `FeatureGate`, `AdminSessionGuard`, `RefreshTokenService`, `ProfileService`, `ProfileImageService`, `AccountCredentialService`, `PasswordPolicy`, `ApiIdempotencyService`, `ApiSyncAttemptMonitorService`, `ApiSyncAttemptAdminService`, `SecurityRateLimiter`, `SecurityAuditService`, `BackupService` (+`EncryptedBackupWriter` in the same file), `BrandingAssetService`, `BrowserPageRoutes`, `AppReleaseManager`, `AppReleaseUploadStore`, `AppTelemetryService`, `SyncChangeFeedService`, `SyncInstanceService`, `MonitorAccessService`, `FailureAlertService`, `FailureIssueService`, `GalleryService`, `PhotoUploadService`, `PhotoDevicePairing`, `PhotoImageProcessor`, `ExcelExportService`, `ExcelColumnMap`, `PdfReportService`, `InfoAnalyticsService`, `LedgerValidation`, `TestMemberSeed`, and 13 `Telegram*` services.
 - **ACM adapters:** `admin/backend/services/Acm/{AcmOfficeService, AcmPersonService, …}` bridge the `SSMS\Acm\` package into the web layer.
 
-### E.8 ACM package (`acm/`, 41 files)
-`SSMS\Acm\` with Contracts (17 value types/interfaces), `Activation/` (`ActivationService`, `CodeAlphabet`, `IdempotencyStore`, `ActivationException`), `Device/` (`DeviceCrypto`, `DeviceService`, `DeviceRefreshProofs`), `Accounts/` (`AcmTicketService` — ticket state machine; `AccountProvisioner` — creates `users` with role `member`/`parent` only), `Office/` (`AcmOfficeService`), `OfficeNetwork/`, `Identity/` (`AcmPersonService`), `Policy/` (`AcmPolicy`, `PolicyAuthorizer`), `Enrollment/` (`StaffEnrollmentRequestService`), plus 7 PHPUnit test classes.
-**Deliberate deviation from Composer norms (VERIFIED):** `acm/autoload.php` requires every file explicitly with `__DIR__`-relative literals because the repo forbids SPL autoloader registration outside `vendor/` (a security test enforces the closure). Callers are the 8 `admin/acm_*.php` pages, `admin/api_acm.php`, `api/v1/routes/acm.php`, and the two `Acm*Service` adapters.
+### E.8 ACM package (`acm/`, 53 files — 52 PHP; grew from 41 at the prior revision)
+`SSMS\Acm\` with Contracts (17 value types/interfaces), `Activation/` (`ActivationService`, `CodeAlphabet`, `IdempotencyStore`, `ActivationException`), `Device/` (`DeviceCrypto`, `DeviceService`, `DeviceRefreshProofs`), `Accounts/` (`AcmTicketService` — ticket state machine; `AccountProvisioner` — creates `users` with role `member`/`parent` only), `Office/` (`AcmOfficeService`), `OfficeNetwork/`, `Identity/` (`AcmPersonService`), `Policy/` (`AcmPolicy`, `PolicyAuthorizer`), `Enrollment/` (`StaffEnrollmentRequestService`), plus 12 PHPUnit test files in `acm/tests/` (was 7 at the prior revision).
+**Deliberate deviation from Composer norms (VERIFIED):** `acm/autoload.php` requires every file explicitly with `__DIR__`-relative literals because the repo forbids SPL autoloader registration outside `vendor/` (a security test enforces the closure). Callers are the 11 `admin/acm_*.php` pages (was 8), `admin/api_acm.php`, `api/v1/routes/acm.php`, and the two `Acm*Service` adapters.
 
 ### E.9 Public web surface
 - `index.php`: loads `school_config.php`, then `admin/config.php` **guarded by `file_exists` + `$conn instanceof mysqli`**, and wraps every CMS read in a `try/catch` helper so a missing table cannot break the homepage. Tailwind Play CDN.
@@ -263,7 +301,7 @@ Grouped by concern (all VERIFIED to exist; contract level verified for the ones 
 - Role navigation is data-driven (`utils/config.dart` `_baseTabsForRole`), with `UserRoles` for 12 roles; Finance/Materials are **"use the website" notices**, not CRUD clients (`AGENTS.md`).
 
 ### E.13 SQL migrations (`sql/`)
-98 numbered files `001`–`097` with gaps (`047` reverted, `061` never existed) and duplicate prefixes `081`, `082`, `091` (one ACM + one Telegram each, tolerated by CI). Re-computed from source: **138 `CREATE TABLE` statements, 136 distinct table names, in 56 files** (comment-stripped). Two tables are created twice (`activity_logs`, `telegram_candidate_decisions`). `sql/preflight/uniqueness_preflight.sql` verifies the submission-slot uniques. `scripts/check_migration_numbering.py` + `migration-hygiene` CI job enforce the numbering/ledger discipline. **The directory is not linearly applicable to an empty database** (`003` indexes columns added by `012`; `014/017/021/029` assume legacy tables); the executable baseline is `tests/e2e/provision_env.sh`.
+**108 numbered files `001`–`109`** (2026-12-11 recount; 98 files `001`–`097` at the prior revision) with gaps (`047` reverted, `061` never existed, `105`/`106` skipped) and duplicate prefixes `081`, `082`, `091` (one ACM + one Telegram each, tolerated by CI). Re-computed from source: **145 `CREATE TABLE` statements, 143 distinct table names, in 62 files** (comment-stripped; prior revision: 138/136/56). Two tables are created twice (`activity_logs`, `telegram_candidate_decisions`). The +7 distinct tables since the prior baseline are exactly those first created in the new files `098`–`109` (VERIFIED by a first-creation scan over all of `sql/`): `acm_activation_requests`, `acm_request_events` (099), `acm_authenticators` (101), `acm_otp_attempts` (102), `acm_request_refusals` (104), `acm_person_duplicate_report` (107), `member_section_periods` (108). Note `109_mezmur_class_attendance.sql` creates no table — it converts Mezmur attendance from section-keyed to class-keyed via additive ALTERs and a partial unique index (one class per member per year, closing a "Finding K" regression), and `105`/`106` were never issued. `sql/preflight/uniqueness_preflight.sql` verifies the submission-slot uniques. `scripts/check_migration_numbering.py` + `migration-hygiene` CI job enforce the numbering/ledger discipline. **The directory is not linearly applicable to an empty database** (`003` indexes columns added by `012`; `014/017/021/029` assume legacy tables); the executable baseline is `tests/e2e/provision_env.sh`.
 
 ---
 
@@ -275,7 +313,7 @@ Grouped by concern (all VERIFIED to exist; contract level verified for the ones 
 | `school_config.php` | Branding, domain, 13 `FEATURE_*` flags, CORS helper list | 356 |
 | `env.example.php` | Secrets template (DB, JWT, BACKUP, HEALTH, MONITOR, TELEMETRY, MEZMUR_MEDIA) | 145 |
 | `backend/core/browser.php` | `ssms_app_url`, `ssms_request_is_https`, `ssms_start_browser_session`, `ssms_destroy_browser_session` | 77 |
-| `admin/access_control.php` | Central page authorization (ROLE_MAP 116 entries + FeatureGate) | 360 |
+| `admin/access_control.php` | Central page authorization (ROLE_MAP 117 entries + FeatureGate) | 370 |
 | `admin/backend/login.php` | Web login (CSRF, dual rate limit, PDO, session init) | 120 |
 | `admin/backend/services/AdminSessionGuard.php` | 5-min DB revalidation, 8-h absolute, impersonation integrity | 119 |
 | `admin/api_education.php` | Education mega-endpoint (classes/enrolment/years/terms/grades/attendance) | 2 800 |
@@ -292,11 +330,11 @@ Grouped by concern (all VERIFIED to exist; contract level verified for the ones 
 | `admin/backend/services/BackupService.php` | Consistent snapshot dump + libsodium encryption + retention | 609 |
 | `admin/backend/services/FeatureGate.php` | 13 flags, per-script/per-resource/per-role mapping, mobile tile filter | 187 |
 | `admin/backend/services/BrowserPageRoutes.php` | 41-entry slug registry, strict path matcher, identity rewrite | 130 |
-| `api/v1/index.php` | Mobile router (18 resources, global handlers) | 170 |
+| `api/v1/index.php` | Mobile router (20 resources, global handlers) | 170 |
 | `api/v1/core/auth.php` | Token issue/verify/revalidate | 400 |
-| `api/v1/core/acl.php` | Role/class/parent scoping + row projections | 284 |
+| `api/v1/core/acl.php` | Role/class/parent/self scoping + row projections | 419 |
 | `api/v1/core/response.php` | Envelope, request id, pagination, body bounds | 169 |
-| `api/v1/core/middleware.php` | CORS/headers/methods, idempotency helpers | 519 |
+| `api/v1/core/middleware.php` | CORS/headers/methods, idempotency helpers | 522 |
 | `api/v1/routes/attendance.php` | Sheet read/save/submit, write-context, preparation, capabilities, operation-status | 832 |
 | `api/v1/routes/grades.php` | Assessment/save/submit/review/results/followups | 1 486 |
 | `api/v1/routes/hr.php` | Retired domain → 410 `HR_ATTENDANCE_RETIRED` | 46 |
@@ -358,7 +396,7 @@ Single instance (`ChangeNotifier`); owns `SessionRoot`, `LocalSessionRecord` (st
 ## H. Database Architecture
 
 ### H.1 Engine & access (VERIFIED)
-MariaDB 11.4 (CI), utf8mb4 everywhere, no ORM, no foreign-key-complete schema (68 declared FKs across 136 tables; many relations are code-enforced). Two drivers per request; `PDO::ATTR_EMULATE_PREPARES => false`, `ERRMODE_EXCEPTION`, `SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci`.
+MariaDB 11.4 (CI), utf8mb4 everywhere, no ORM, no foreign-key-complete schema (74 `FOREIGN KEY` mentions in `sql/` across 143 tables as of 2026-12-11 — lexical recount; was 68/136; many relations are code-enforced). Two drivers per request; `PDO::ATTR_EMULATE_PREPARES => false`, `ERRMODE_EXCEPTION`, `SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci`.
 
 ### H.2 Tables by domain (recomputed + docs cross-checked)
 - **Identity/access/audit (7):** `users`, `activity_logs`, `wbws_audit_log`, `security_rate_limits`, `api_refresh_sessions`, `api_refresh_legacy_exchanges`, (+`api_idempotency`, `api_idempotency_records` in the mobile group).
@@ -378,7 +416,7 @@ MariaDB 11.4 (CI), utf8mb4 everywhere, no ORM, no foreign-key-complete schema (6
 - **CMS (7):** `cms_programs`, `cms_schedule`, `cms_teachers`, `cms_registration_submissions`, `cms_gallery_categories`, `cms_gallery_photos`, `cms_social_links`.
 - **Finance/materials (7, legacy PHP migration):** `finance_transactions`, `finance_categories`, `finance_member_fees`, `finance_budgets` (*unreferenced*), `material_items`, `material_categories`, `material_transactions`, `material_requests` (+ photo pipeline: `photo_import_batches`, `photo_import_items`, `photo_*` receipt tables, `acm_*` 12+).
 
-> The exact per-table counts (113 in `docs/DATA_DICTIONARY.md`, 136 recomputed here) differ because the dictionary is a *dated* `46fbaa7` inventory and the 136 figure only covers `sql/*.sql`. Neither equals the deployed schema.
+> The exact per-table counts (113 in `docs/DATA_DICTIONARY.md`, 143 recomputed here on 2026-12-11) differ because the dictionary is a *dated* `46fbaa7` inventory and the 143 figure only covers `sql/*.sql`. Neither equals the deployed schema. **Note:** `docs/DATABASE.md` §3 was updated in-repo to the same 108-file / 143-target figures — this session's independent recount matches it exactly, continuing the agreement the prior revision recorded (then 98/136, both sides).
 
 ### H.3 Migration & schema-truth limits (VERIFIED)
 - No migration ledger table. `sql/README.md` + ADR-0004: migrations are **manual, idempotent, applied by a human in phpMyAdmin**.
@@ -398,7 +436,7 @@ MariaDB 11.4 (CI), utf8mb4 everywhere, no ORM, no foreign-key-complete schema (6
 
 ## I. API Map
 
-### I.1 Mobile REST `/api/v1` (18 resources; contract level verified)
+### I.1 Mobile REST `/api/v1` (20 resources; contract level verified — table rows for `learning`/`my` added 2026-12-11)
 | Resource | Methods / actions (from route files) | Auth |
 |---|---|---|
 | `auth` | `login`, `refresh-token`, `logout` (POST); `verify` (GET) | public + rate-limited |
@@ -419,10 +457,12 @@ MariaDB 11.4 (CI), utf8mb4 everywhere, no ORM, no foreign-key-complete schema (6
 | `notifications` | `summary`,`feed`,`announcements`,`announcement-read`,`compose`,`targets`,`partners`,`threads`,`thread`,`thread-start`,`thread-read`,`send-message`,`message-edit`,`message-delete`,`mark-read`,`mark-all-read` | role-aware (`canAnnounce`/`canMessage`) |
 | `sync` | `changes`, `state` — entity allowlist = **`attendance` only** | attendance roles + FeatureGate |
 | `timetable` | `week`, `today` | authenticated |
+| `learning` | `path`, `lessons/{id}`, `lessons/{id}/complete` (POST, idempotent) — **member role, self-only**; member id always resolved from the token via `apiSelfMemberId()`, never from the request (IDOR avoidance stated in the route header); parents deliberately not served yet | bearer + `apiSelfMemberId` |
+| `my` | `profile`, `attendance`, `grades` — the caller's OWN record with no id parameter at all; identity from token; field set decided once in the route (own phone/address included because they are the member's own data) | bearer + self scope |
 
 Response envelope is uniform; `X-Request-Id` on every response; 404/405 semantics are explicit per action; several responses are `Cache-Control: no-store` by design (write-context, preparation, operation-status, app config).
 
-### I.2 Admin AJAX (`admin/api_*.php`, 52 files)
+### I.2 Admin AJAX (`admin/api_*.php`, 53 files)
 Contract: `$_REQUEST['action']` switch, POST-only writes enforced by `requirePostActions`, CSRF by `requireCsrfForPost`, JSON `{status,message,…}`. Notable action families are enumerated in §E.6. There is **no OpenAPI** for this layer (documented gap).
 
 ### I.3 Compatibility layer
@@ -445,7 +485,7 @@ Contract: `$_REQUEST['action']` switch, POST-only writes enforced by `requirePos
 Access token (15 min, HMAC) → per-request DB revalidation (`role`, `is_active`, `authorization_version`, `username`, `full_name`) → route role helpers → class/parent scoping → FeatureGate. Refresh (90 d) rotates atomically with replay detection and family revocation; optional ACM device link (`acm_device_id`) and **DPoP binding** (`acm_bound`) for bound families. Rate limits: login 10/min, refresh/logout 30/min (per `routes/auth.php`).
 
 ### J.3 Authorization matrix summary
-- Page-level: `ROLE_MAP` 116 entries × 16 roles (see §E.3). **Fail-safe = login-only** for any file not listed — documented as a hazard, with the 8 open `api_*` files individually justified.
+- Page-level: `ROLE_MAP` 117 entries × 16 roles (see §E.3; recounted 2026-12-11). **Fail-safe = login-only** for any file not listed — documented as a hazard, with the 8 open `api_*` files individually justified.
 - Action-level: implemented per endpoint (e.g. `api_education.php` three tiers; `api_guardians` write/read split; `api_settings` privileged actions; `api_acm` `AcmPolicy::can($role,$res,$verb)`). **Not centrally tabulated and not covered by a contract test.**
 - Class-scope: `teacher_assignments` for `teacher` / `attendance_taker` in both web (`api_attendance.php` closure) and mobile (`apiRequireClassAccess`).
 - PII scope: `apiRolesPii() = info_dept|school_admin|super_admin`; `apiCanBrowseMembers()` adds `edu_dept`; row projections strip phone/address for others (`apiMemberSafeRow`).
@@ -638,7 +678,7 @@ browser_page.php ── BrowserPageRoutes ── real legacy script (identity re
 10. **Verified documentation drift in `README.md`:** it states the mobile source checkpoint is **1.7.5+42** while `pubspec.yaml` is **1.8.5+48** and the app README says **1.8.4+47** (§U).
 11. **Raw SQL string interpolation** (14 occurrences in `admin/*.php`), mostly `(int)`-cast ids and allow-listed column names — e.g. `api_education.php` L840/L849/L1396 (`(int)` ids, `$tbl` from a literal list), `api_reports.php` L210 (`$f` from a literal list), `api_attendance_info.php` (`$monthAgo` from `date()`), `api_finance.php` L88 (`$m1/$m2` from `date()`), `api_mezmur.php` L192/L221 (`$tbl`/`$col` with `real_escape_string`). **No injection was demonstrated**, but the pattern is one careless edit away from one; there is no lint rule forbidding it.
 12. **`api_photo_zip_import.php` builds INSERT/UPDATE SQL by concatenation** including `real_escape_string` and `$decision` (allow-listed internally) — L218–283. Same class of risk.
-13. **Duplicate/serialised schema truth:** 136 tables but `docs/DATA_DICTIONARY.md` says 113; two tables defined twice; no ledger; runtime DDL still possible from a web endpoint (`action=migrate`). Applied production state **UNKNOWN**.
+13. **Duplicate/serialised schema truth:** 143 tables (recounted 2026-12-11) but `docs/DATA_DICTIONARY.md` still says 113; two tables defined twice; no ledger; runtime DDL still possible from a web endpoint (`action=migrate`). Applied production state **UNKNOWN**.
 14. **`attendance_rollup` vs `attendance_month_rollup` vs `attendance_summary`** all exist with overlapping purpose; `attendance_summary` has two historical writers collapsed into `AttendanceSummaryService` (comment in that file). Whether all three are still maintained consistently is **INFERENCE — REQUIRES VERIFICATION**.
 15. **Unreferenced tables (5)**: `member_code_sequences`, `cache_storage`, `shared_documents`, `finance_budgets`, `migration_055_mezmur_link_quarantine` — candidates for review, not deletion.
 16. **`api_education.php` probes a `submissions` table that no migration creates** (L1395 list includes `'submissions'`) — the `try/catch` hides it, so `delete_year` record counting silently under-counts if that table was intended.
@@ -652,7 +692,7 @@ browser_page.php ── BrowserPageRoutes ── real legacy script (identity re
 22. **`vendor/predis` unused**, TCPDF/phpqrcode vendored inside `admin/`, `api/v1/tests/test_version.py` living inside a web-served folder (worked around by `KNOWN_INTERNAL_FILES_IN_OWN_REWRITE_DIRS`).
 23. **Hard-coded literals in `monitor/uptime_cron.php`** (`telegram_enabled => false`, `YOUR_BOT_TOKEN_HERE`) despite a comment saying "set these up later" — the effective alert path is `FailureAlertService`, so monitor Telegram alerts are inert.
 24. **Two decades of "retired" surfaces kept alive deliberately**: `app/` PWA tombstone, `admin/api_mobile.php` 410, `admin/app_session.php` 410, `api/v1/routes/hr.php` 410, `hr_*` tables, `dept_taker.php` landing for retired `hr_attendance_taker`. Each is documented; together they dominate "what is this?" questions in review.
-25. **Large single files**: `admin/dashboards/hr-dept.php` 4 974 L, `info-dept.php` 4 504 L, `edu_dept.php` 4 426 L, `api_education.php` 2 800 L, `SubmissionService.php` 2 264 L — high merge-conflict and review cost.
+25. **Large single files**: `admin/dashboards/hr-dept.php` 4 981 L, `info-dept.php` 4 543 L, `edu_dept.php` 4 426 L, `api_education.php` 2 800 L, `SubmissionService.php` 2 264 L — high merge-conflict and review cost (line counts re-measured 2026-12-11; the first three grew slightly since the prior revision).
 26. **No contract tests between layers**: `api/openapi.yaml` covers `/api/v1` only, is "summarised", and no test asserts `admin/api_*` behaviour matches the mobile routes that share the same services.
 27. **CI/runtime parity gap** is acknowledged in-repo: tests on PHP 8.4, lint 8.4 + 8.5, deployment handler `ea-php82`, workflow comment claiming 8.4.25 *and* 8.5 — four versions in one story.
 
@@ -670,7 +710,7 @@ The fifteen findings below are each reproduced from source in this session and a
 6. **Four HTTP surfaces, three authorization implementations.** The same rule must be added to `ROLE_MAP`, `api/v1/core/acl.php` and per-file `in_array($role, …)` lists; there is no contract test tying them together (§S item 17).
 7. **Two DB handshakes per request** (mysqli + PDO) with split transaction domains — a PDO-based service cannot join a mysqli transaction (§S item 20).
 8. **Runtime DDL is not fully gone**: `MezmurSchemaReconciler::apply()` remains reachable from `POST admin/api_mezmur.php action=migrate` (SA/AD, audited); every other former DDL site is now an explicit no-op (§H.3).
-9. **136 `CREATE TABLE` targets in `sql/*.sql` across 56 files, two defined twice, no ledger, non-linear applicability** — the deployed schema is UNKNOWN (§H.3).
+9. **143 `CREATE TABLE` targets in `sql/*.sql` across 62 files (recounted 2026-12-11; was 136/56), two defined twice, no ledger, non-linear applicability** — the deployed schema is UNKNOWN (§H.3).
 10. **Retired surfaces are deliberately retained and documented**: `app/` PWA tombstone + SW kill switch, `admin/api_mobile.php` 410, `admin/app_session.php` 410, `api/v1/routes/hr.php` 410, `hr_*` tables archived, `hr_attendance_taker` role kept for account compatibility (§E.9/§S item 24).
 11. **`config.php` is a 973-line universal kernel** included by the browser pages, the mobile API (`api/v1/core/database.php`), and the public pages; any change there has repo-wide blast radius (§R).
 12. **Secrets fail closed, tokens fail open-ish**: missing env file → 500; missing `JWT_SECRET` (with env present) → random per-request secret, so every mobile token silently invalidates on the next request (§E.1).
@@ -682,7 +722,7 @@ The fifteen findings below are each reproduced from source in this session and a
 
 ## T. Unknowns (cannot be verified from the repository)
 
-1. **Deployed schema state.** No migration ledger, no production dump, runtime DDL possible. Which of the 136 tables/columns exist in production is **UNKNOWN**.
+1. **Deployed schema state.** No migration ledger, no production dump, runtime DDL possible. Which of the 143 tables/columns exist in production is **UNKNOWN**.
 2. **Deployed code revision, host config, PHP version actually serving, cron schedules actually installed.** `docs/OPERATIONS.md` records these as dated observations, not facts.
 3. **Whether any external caller uses `backend/api/*` shims** besides `frontend/` (`docs/API.md` §6 says undetermined). I searched first-party callers only.
 4. **The CMS lead → member conversion path.** `cms_registration_submissions` is written by `register_submit.php`; no reviewed UI or service was located that consumes it. **UNKNOWN — NOT VERIFIED FROM SOURCE.**
@@ -702,20 +742,20 @@ The fifteen findings below are each reproduced from source in this session and a
 | # | Documentation claim | Source reality | Verdict |
 |---|---|---|---|
 | U1 | `README.md` L32/L114: mobile source checkpoint **1.7.5+42** | `pubspec.yaml` `version: 1.8.5+48`; app README **1.8.4+47** | **MISMATCH** (three values) |
-| U2 | `docs/API.md` L62: "The **17** resources below are mapped in `api/v1/index.php`" | `$routeMap` has **18** (`acm` missing from the table) | **MISMATCH** |
-| U3 | `docs/API.md` L88: "The **46** files" of `admin/api_*.php` | **52** files on disk | **MISMATCH** |
+| U2 | `docs/API.md` L62: "The **17** resources below are mapped in `api/v1/index.php`" | `$routeMap` has **20** (was 18 at the prior revision: `acm`, then `learning`/`my`, missing from the doc's table) | **MISMATCH — widened (re-confirmed 2026-12-11)** |
+| U3 | `docs/API.md` L88: "The **46** files" of `admin/api_*.php` | **53** files on disk (was 52) | **MISMATCH — widened (re-confirmed 2026-12-11)** |
 | U4 | `docs/ROLES_AND_PERMISSIONS.md` L11: `$validRoles` "accepts **15** roles (13 + 2 ACM seats)", with a table that lists `registrar` and `account_activator` | `$validRoles` has **16** entries: the doc's table omits `photo_dept`, `photo_importer` and `accounts_office`, and includes `registrar`/`account_activator`, which appear in no PHP role list | **MISMATCH (count *and* set)** |
-| U5 | `docs/ROLES_AND_PERMISSIONS.md` L47: "`ROLE_MAP`, **101** entries" | **116** entries | **MISMATCH** |
+| U5 | `docs/ROLES_AND_PERMISSIONS.md` L47: "`ROLE_MAP`, **101** entries" | **117** entries (was 116) | **MISMATCH — widened (re-confirmed 2026-12-11)** |
 | U6 | `docs/ROLES_AND_PERMISSIONS.md` lists roles `registrar` / `account_activator` as real roles | Neither appears in `$validRoles`, `ROLE_MAP`, `AcmPolicy`, nor any PHP file except the Telegram console's *label* "Bot users / registrars" | **MISMATCH** (documented roles do not exist in code) |
 | U7 | `README.md` L27 + `backend-checks.yml` L80: production PHP **8.5**; same workflow L41: production **8.4.25**; `.htaccess` handler `ea-php82` | Three self-contradicting statements in the repo | **INTERNAL INCONSISTENCY** |
 | U8 | `admin/access_control.php` L22/L54: `api_mobile.php` "defines `WBWS_API_REQUEST` before loading config.php" | `api_mobile.php` no longer loads config or defines the constant (410 stub) | **STALE COMMENT** |
-| U9 | `docs/DATA_DICTIONARY.md`: **113** table definitions | **136** distinct `CREATE TABLE` names in `sql/*.sql` (both self-labelled as lexical, different baselines) | **KNOWN DIVERGENCE** (documented as such) |
+| U9 | `docs/DATA_DICTIONARY.md`: **113** table definitions | **143** distinct `CREATE TABLE` names in `sql/*.sql` (recounted 2026-12-11; both self-labelled as lexical, different baselines) | **KNOWN DIVERGENCE** (documented as such; gap widened from 136) |
 | U10 | `docs/DATA_DICTIONARY.md`: `cms_registration_submissions` "reviewed before becoming members" | No review/conversion consumer found | **UNPROVEN CLAIM** |
 | U11 | `SubmissionService::hardenUniques()` previously claimed "unique keys are deployment-managed by migration 013" | Migration 013 declares **no UNIQUE key**; uniques live in `sql/053`. The comment now documents the correction | **HISTORIC MISMATCH (already corrected in source)** |
 | U12 | `monitor/uptime_cron.php` config block ("Telegram — set these up later") | Values are hard-coded placeholders; `telegram_enabled` is `false` | **DEAD CONFIG** |
 | U13 | `docs/ARCHITECTURE.md`/`AGENTS.md`: shims are transitional | Shims are still the path used by `frontend/js/core.js` (`APP.api = '/backend/api/'`) | **STILL ACTIVE** (consistent with docs, but the "migration" is not progressing) |
 
-*(Docs that held up on inspection: `docs/API.md` auth description — custom HMAC, not JWT — matches `core/auth.php`; ADR-0002 lifetimes match the constants; `docs/ROLES_AND_PERMISSIONS.md`'s HR-retirement and page-level matrix claim matches `ROLE_MAP` semantics; `docs/DATABASE.md`'s 98-file/136-target count matches my independent recomputation.)*
+*(Docs that held up on inspection: `docs/API.md` auth description — custom HMAC, not JWT — matches `core/auth.php`; ADR-0002 lifetimes match the constants; `docs/ROLES_AND_PERMISSIONS.md`'s HR-retirement and page-level matrix claim matches `ROLE_MAP` semantics; `docs/DATABASE.md`'s numbered-file/`CREATE TABLE` count — now **108 files / 143 targets** — matches this session's independent recomputation exactly. **Re-checked 2026-12-11:** U1 (README 1.7.5+42 vs pubspec 1.8.5+48 vs app README 1.8.4+47), U2 (API.md "17 resources" vs `$routeMap` = **20**), U3 (API.md "46 files" vs **53**) and U5 (ROLES doc "101 entries" vs **117**) all still stand, and U2/U3/U5 have widened; U4's `$validRoles` = 16 vs doc's 15 is unchanged.)*
 
 ---
 
@@ -726,7 +766,7 @@ Use this before any modification (Prompt §37). For each area: **direct** files 
 | Change area | Direct | Indirect (verify each) | Invariants to preserve |
 |---|---|---|---|
 | Session / login / guard | `config.php`, `admin/backend/login.php`, `AdminSessionGuard` | every `/admin/`, `/frontend/`, `/backend/` page; monitor step-up; impersonation | 1800 s inactivity, 300 s revalidation, 8 h absolute, password-version match, JSON-vs-redirect contract, audit row never blocking login |
-| Page authorization | `admin/access_control.php` (`ROLE_MAP`) | 116 keys; `browser_page.php` slugs (`BrowserPageRoutes::PAGES` must stay in sync with real files) | unmapped-but-authenticated fail-safe; deployment-only denials; impersonation exception set |
+| Page authorization | `admin/access_control.php` (`ROLE_MAP`) | 117 keys; `browser_page.php` slugs (`BrowserPageRoutes::PAGES` must stay in sync with real files) | unmapped-but-authenticated fail-safe; deployment-only denials; impersonation exception set |
 | Feature flags | `school_config.php`, `FeatureGate` | `forAdminRequest`, `forApiResource`, `forRoleDashboard`, `filterMobileTiles`, `mobileCapabilities`, `app/config` tiles | server authority; ambiguous strings fail closed; mobile UI is convenience only |
 | Attendance rules | `AttendanceRecordService`, `SchoolCalendarService`, `api_attendance.php`, `routes/attendance.php`, mobile `attendance_*` services | `AttendanceSummaryService`, `AttendanceWarningService`, `SubmissionService`, report cards, dashboards, preparation grants | 45-day window, class-day-only, complete-sheet-on-submit, `MAX_RECORDS 2000`, teacher class scope, `ALREADY_SUBMITTED` 409 |
 | Submission/review lifecycle | `SubmissionService`, `ReviewTransitionPolicy`, `AttendanceSubmissionEventService` | Education, Mezmur, (retired HR), mobile review inbox, report cards | single state machine; `submitted`-only decisions; guarded UPDATE + race message; score-limit whole-or-nothing |
@@ -750,17 +790,21 @@ Use this before any modification (Prompt §37). For each area: **direct** files 
 ## Appendix — Reproduction commands (read-only, no network, no DB)
 
 ```bash
-git -C . log -1 --format='%H %ad %s' --date=iso
-git ls-files | wc -l
-git ls-files '*.php' | grep -v '^vendor/' | grep -v '/vendor/' | grep -v 'id_cards/libs/' | wc -l
+git -C . log -1 --format='%H %ad %s' --date=iso              # a214ced (single-commit clone)
+git ls-files | wc -l                                         # 3925
+git ls-files '*.php' | grep -v '^vendor/' | grep -v '/vendor/' | grep -v 'id_cards/libs/' | wc -l   # 583 (247 648 LOC)
 grep -c "define('FEATURE" school_config.php                  # 13
 python3 - <<'PY'                                             # ROLE_MAP size
 import re;s=open('admin/access_control.php').read();b=s[s.index('$ROLE_MAP = ['):s.index('\n        ];',s.index('$ROLE_MAP = ['))]
-print(len(re.findall(r"^\s*'([^']+)'\s*=>\s*\[",b,re.M)))    # 116
+print(len(re.findall(r"^\s*'([^']+)'\s*=>\s*\[",b,re.M)))    # 117
 PY
-grep -c "=>" api/v1/index.php                                # route-map lines (18 entries)
-ls admin/api_*.php | wc -l                                   # 52
-python3 -c "import re;s=open('admin/backend/user-save.php').read();m=re.search(r'\\\$validRoles = \\[(.*?)\\];',s,re.S);print(len(re.findall(r\"'([a-z_]+)'\",m.group(1))))"  # 16
+python3 - <<'PY'                                             # $routeMap keys (not raw "=>")
+import re;s=open('api/v1/index.php').read();b=s[s.index('$routeMap = ['):s.index('];',s.index('$routeMap = ['))]
+print(len(re.findall(r"'([a-z_]+)'\s*=>",b)))                # 20
+PY
+ls admin/api_*.php | wc -l                                   # 53
+ls sql/[0-9]*.sql | wc -l                                    # 108 numbered migrations
+python3 -c "import re;s=open('admin/backend/user-save.php').read();m=re.search(r'\\$validRoles = \\[(.*?)\\];',s,re.S);print(len(re.findall(r\"'([a-z_]+)'\",m.group(1))))"  # 16
 ```
 
-**Final status: ANALYSIS INCOMPLETE — COMPLETE FOR GLOBAL ARCHITECTURE, BOOTSTRAP, AUTH/AUTHZ MODEL, SCHEMA INVENTORY, INTEGRATION CONTRACTS AND 12 END-TO-END WORKFLOWS; PARTIAL FOR PER-ACTION AUTHORIZATION, DASHBOARD INTERNALS, ACM CRYPTOGRAPHY, TELEGRAM CONVERSATION STATE AND THE FLUTTER SCREEN LAYER.** No file in the repository was modified.
+**Final status: ANALYSIS INCOMPLETE — COMPLETE FOR GLOBAL ARCHITECTURE, BOOTSTRAP, AUTH/AUTHZ MODEL, SCHEMA INVENTORY, INTEGRATION CONTRACTS AND 12 END-TO-END WORKFLOWS (prior revision, re-counted and refreshed against `a214ced` on 2026-12-11); PARTIAL FOR PER-ACTION AUTHORIZATION, DASHBOARD INTERNALS, ACM CRYPTOGRAPHY, TELEGRAM CONVERSATION STATE AND THE FLUTTER SCREEN LAYER.** The only file modified in this session is this report; no application code, schema, configuration or test was changed.

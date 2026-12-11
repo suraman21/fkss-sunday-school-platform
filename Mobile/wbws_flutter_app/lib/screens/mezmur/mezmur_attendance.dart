@@ -549,6 +549,10 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
 
   List<Map<String, dynamic>> _records() {
     return _members
+        // outside_roster rows (BUG-7) are historical evidence only:
+        // never part of a save/submit payload, so a transferred member's
+        // mark can never be rewritten from this screen.
+        .where((m) => m['outside_roster'] != true)
         .map((m) => <String, dynamic>{
               'member_id': m['member_id'],
               'status': _statusOf(m['status']),
@@ -670,6 +674,14 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
           name: name, ownGroup: '${known['current_section'] ?? '—'}');
     }
     final m = _members[idx];
+    if (m['outside_roster'] == true) {
+      // Historical row (BUG-7): not on the write roster — report the
+      // same wrong-group feedback as a scan from another roster so the
+      // taker knows this person belongs to a different (older) sheet.
+      return QrFeedback.wrongGroup(
+          name: '${m['student_name'] ?? ''}',
+          ownGroup: '${_selectedClassLabel ?? '—'}');
+    }
     final existing = _statusOf(m['status']);
     if (existing == 'present' || existing == 'late') {
       return QrFeedback.duplicate(
@@ -1011,6 +1023,9 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
     final id = m['member_id'] as int;
     final status = _statusOf(m['status']);
     final note = '${m['notes'] ?? ''}'.trim();
+    // outside_roster (BUG-7): a historical row renders its mark but no
+    // chip, note or scan can move it — same visual language as _locked.
+    final readOnly = _locked || m['outside_roster'] == true;
     return FastListRow(
       index: id,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -1024,7 +1039,7 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: _locked ? null : () => _editNote(number - 1),
+              onTap: readOnly ? null : () => _editNote(number - 1),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1057,13 +1072,13 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
               ),
             ),
           ),
-          _statusBtn('P', 'present', status, AppTheme.success, id),
+          _statusBtn('P', 'present', status, AppTheme.success, id, enabled: !readOnly),
           const SizedBox(width: 4),
-          _statusBtn('A', 'absent', status, AppTheme.danger, id),
+          _statusBtn('A', 'absent', status, AppTheme.danger, id, enabled: !readOnly),
           const SizedBox(width: 4),
-          _statusBtn('L', 'late', status, AppTheme.warning, id),
+          _statusBtn('L', 'late', status, AppTheme.warning, id, enabled: !readOnly),
           const SizedBox(width: 4),
-          _statusBtn('E', 'excused', status, AppTheme.info, id),
+          _statusBtn('E', 'excused', status, AppTheme.info, id, enabled: !readOnly),
         ],
       ),
     );
@@ -1072,11 +1087,12 @@ class MezmurAttendanceScreenState extends State<MezmurAttendanceScreen> {
   /// Animated P/A/L/E chip: 40dp target, spring-like scale + colour
   /// tween on selection (implicit animations only — no controllers).
   Widget _statusBtn(
-      String label, String value, String current, Color color, int id) {
+      String label, String value, String current, Color color, int id,
+      {bool enabled = true}) {
     final selected = current == value;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _locked
+      onTap: (_locked || !enabled)
           ? null
           : () {
               HapticFeedback.lightImpact();

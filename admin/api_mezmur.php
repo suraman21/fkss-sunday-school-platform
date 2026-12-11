@@ -86,6 +86,14 @@ function mezmur_respond(array $payload, int $code = 200): void
  */
 function mezmur_domain_error(\DomainException $e): void
 {
+    // Class-year faults are CONFIGURATION: getMessage() carries the
+    // diagnostic (row counts, driver text) which must only ever be
+    // logged — the client gets the fixed remedy sentence and the machine
+    // reason code, exactly like action=classes (BUG-3).
+    if ($e instanceof \App\Services\MezmurClassYearUnavailable) {
+        error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+        mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => $e->getReason()]);
+    }
     $message = $e->getMessage();
     mezmur_respond(['status' => 'error', 'message' => $message]);
 }
@@ -988,6 +996,11 @@ try {
 
             $section = trim((string)($_POST['section'] ?? ''));
             if ($section !== '') {
+                // Fast-fail like the mobile route: refuse BEFORE any mark
+                // is written when either axis locks this date (BUG-4).
+                if (!MezmurSubmissionService::takerMayWrite($conn, ['role' => $mezmurRole], $date, $section)) {
+                    mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+                }
                 $kind = strtolower(trim((string)($_POST['kind'] ?? 'draft')));
                 $packetStatus = $kind === 'submitted'
                     ? MezmurSubmissionService::STATUS_SUBMITTED
@@ -1040,6 +1053,12 @@ try {
                 ]);
             }
 
+            // Whole-day write across every section: refuse when EITHER
+            // axis is locked for this date (BUG-4).
+            if (!in_array($mezmurRole, ['super_admin', 'school_admin'], true)
+                && MezmurSubmissionService::dateLocked($conn, $date)) {
+                mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+            }
             $result = MezmurAttendanceService::saveSheet($conn, $date, $records, $adminId);
             // Legacy whole-day save has no packet: the system already treats such
             // rows as submitted (resolvedStatus), so the engine does too.
@@ -1146,6 +1165,13 @@ try {
                 mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => 'NO_CURRENT_YEAR']);
             }
             $yearId = (int)$year['id'];
+
+            // Fast-fail like the mobile route: refuse BEFORE any mark is
+            // written when either axis locks this date (BUG-4). Least
+            // privilege: admins keep their force path below.
+            if (!MezmurSubmissionService::classTakerMayWrite($conn, ['role' => $mezmurRole], $date, $classId, $yearId)) {
+                mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+            }
 
             $kind = strtolower(trim((string)($_POST['kind'] ?? 'draft')));
             $packetStatus = $kind === 'submitted'
@@ -1707,7 +1733,9 @@ try {
             mezmur_respond(['status' => 'error', 'message' => 'Unknown action.']);
     }
 } catch (\DomainException $e) {
-    mezmur_respond(['status' => 'error', 'message' => $e->getMessage()]);
+    // Same response shape as before, but year faults get the BUG-3
+    // treatment (diagnostic logged, remedy sentence returned).
+    mezmur_domain_error($e);
 } catch (\Throwable $e) {
     error_log('[mezmur] ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
     mezmur_respond(['status' => 'error', 'message' => 'Unable to complete the request. Please try again.']);

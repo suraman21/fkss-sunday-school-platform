@@ -734,8 +734,9 @@ class WordIndexSearchTests(unittest.TestCase):
         self.assertIn("searchScore($search, (string)$r['title'], (string)($r['lyrics'] ?? ''))", self.api)  # P28 single title
 
     def test_reconciler_drops_fulltext_creates(self):
-        self.assertIn("public const INDEXES = [];", self.rec)
         self.assertNotIn("ADD FULLTEXT INDEX", self.rec)
+        # INDEXES may list plain B-tree keys (sql/109) but never FULLTEXT.
+        self.assertNotIn("FULLTEXT KEY", self.rec)
 
     def test_mobile_store_searches_lyrics(self):
         self.assertIn("score += 50;", self.store)
@@ -2052,7 +2053,10 @@ class MezmurAdvancedSearchTests(unittest.TestCase):
         # tokenized by InnoDB FTS; dead index builds matched nothing).
         self.assertIn("'mezmur_hymn_words'", self.rec)
         self.assertIn("backfillHymnWords", self.rec)
-        self.assertIn("public const INDEXES = [];", self.rec)
+        # INDEXES now carries sql/109's non-FTS keys (BUG-6) — still no
+        # FULLTEXT creation anywhere in the reconciler.
+        self.assertIn("public const INDEXES", self.rec)
+        self.assertNotIn("ADD FULLTEXT INDEX", self.rec)
         self.assertIn("missing_indexes", self.rec)
 
     def test_client_instant_search_ux(self):
@@ -2167,6 +2171,9 @@ class MezmurAuditHardeningTests(unittest.TestCase):
         )
 
     def test_mobile_route_never_force_overrides(self):
+        # Least-privilege contract (2026-08-28): lock overrides live on
+        # the web console ONLY — the mobile route (taker-side) must never
+        # carry a force escape, even after the BUG-4 cross-axis guards.
         self.assertNotIn("'force'", self.route)
 
     # ── integrity: clamps + calendar-real dates ───────────────

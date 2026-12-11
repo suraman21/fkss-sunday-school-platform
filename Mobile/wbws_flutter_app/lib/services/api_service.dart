@@ -1543,7 +1543,7 @@ class ApiService {
       dept == 'edu' ? '/grades' : (dept == 'hr' ? '/hr' : '/mezmur');
 
   Future<ApiResponse> getReviewSubmissions(String dept,
-      {String status = 'attention', int page = 1, int perPage = 50}) {
+      {String status = 'attention', int page = 1, int perPage = 50, int? classId}) {
     // Phase 3: with_total=1 asks edu for total/total_pages (mezmur
     // always sends them); older servers ignore it.
     final params = <String, String>{
@@ -1555,6 +1555,9 @@ class ApiService {
       params['status_filter'] = status;
     } else {
       params['status'] = status;
+      // sql/109: mezmur review queries can be scoped to one class (the
+      // server route forwards class_id to listPackets).
+      if (classId != null) params['class_id'] = '$classId';
     }
     return get('${_reviewBase(dept)}/submissions', params: params);
   }
