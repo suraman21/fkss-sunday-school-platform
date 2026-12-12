@@ -28,7 +28,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:label="FKSS"
+        android:label="FKSS Beta"
         android:name=".FkssApplication"
         android:icon="@mipmap/launcher_icon"
         android:allowBackup="false"

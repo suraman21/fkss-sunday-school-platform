@@ -36,6 +36,11 @@ final class PhotoDevicePairing
             || !preg_match('/^[a-f0-9\-]{32,64}$/D', $deviceId)) {
             return null;
         }
+        // Ensure the pairing table exists (defense in depth: migration
+        // 097 creates it at deploy; this self-heals if the migration
+        // hasn't run yet on a given host).
+        self::ensureTable($conn);
+
         try {
         // Existing key?
         $stmt = $conn->prepare(
@@ -148,6 +153,7 @@ final class PhotoDevicePairing
         string $deviceId,
     ): ?string {
         if ($operatorId <= 0 || $deviceId === '') return null;
+        self::ensureTable($conn);
         try {
         $stmt = $conn->prepare(
             'SELECT hmac_key_hex FROM photo_device_identities
