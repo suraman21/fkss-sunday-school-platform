@@ -20,7 +20,9 @@
  *    (signed, authenticated, private — never a public CDN URL);
  *  - the img tag carries alt="", width/height, loading="lazy",
  *    decoding="async" (CLS=0, Telegram-style lazy rows) and an
- *    onerror that removes itself so the letter-initial stays visible;
+ *    onerror that retries the stored original once (data-fb) and then
+ *    removes itself, so a missing @N copy falls back to the real photo
+ *    before the letter-initial shows;
  *  - markup contains no inline event handlers other than that
  *    self-removal, and no unescaped interpolation of $name/$photo.
  */
@@ -138,6 +140,28 @@ if (!function_exists('tgAvatarPhotoSrc')) {
     }
 }
 
+if (!function_exists('tgAvatarOriginalSrc')) {
+    /**
+     * The never-a-ladder-step URL behind a photo argument — emitted as
+     * the img's data-fb retry so a missing @N.webp copy falls back to
+     * the stored original before the letter-initial shows. Returns ''
+     * when the value already IS a ladder sibling (the original
+     * extension is unrecoverable) or is not a renderable URL.
+     */
+    function tgAvatarOriginalSrc(?string $photo): string
+    {
+        $src = trim((string)$photo);
+        if ($src === '' || preg_match('/@\d+\.webp$/i', $src)) {
+            return '';
+        }
+        if (strpos($src, '/member_file.php?') !== false) {
+            return tgAvatarSafeSrc($src); // no ?size= → the original file
+        }
+        // Stored path / photo_url → the original public URL.
+        return tgAvatarSafeSrc(tgPhotoUrl($src));
+    }
+}
+
 if (!function_exists('tgPhotoUrl')) {
     /**
      * Stored photo path → renderable URL (R2 CDN when configured, else
@@ -218,11 +242,20 @@ if (!function_exists('tgAvatarHtml')) {
             . ' aria-hidden="true">'
             . '<span class="tg-av-letter">' . e($initial) . '</span>';
         if ($src !== '') {
-            $html .= '<img class="tg-av-img" src="' . e($src) . '" alt=""'
+            $attrs = ' class="tg-av-img" src="' . e($src) . '" alt=""'
                 . ' width="' . $px . '" height="' . $px . '"'
                 . ' loading="lazy" decoding="async"'
-                . ' referrerpolicy="no-referrer"'
-                . ' onerror="this.remove()">';
+                . ' referrerpolicy="no-referrer"';
+            $fb = tgAvatarOriginalSrc($photo);
+            if ($fb !== '' && $fb !== $src) {
+                // Missing @N copy → retry the stored original once, then
+                // fall through to the letter-initial (self-removal).
+                $attrs .= ' data-fb="' . e($fb) . '"'
+                    . ' onerror="if(!this.dataset.t&&this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb}else{this.remove()}"';
+            } else {
+                $attrs .= ' onerror="this.remove()"';
+            }
+            $html .= '<img' . $attrs . '>';
         }
         $html .= '</span>';
         return $html;

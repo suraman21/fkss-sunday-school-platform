@@ -90,6 +90,22 @@
     }
 
     /**
+     * Original (never a ladder step) for the data-fb retry — mirrors
+     * tgAvatarOriginalSrc. Returns '' for empty values and for inputs
+     * that already ARE ladder siblings (extension unrecoverable).
+     */
+    function originalSrc(photo) {
+        photo = String(photo == null ? '' : photo).trim();
+        if (!photo || /@\d+\.webp$/i.test(photo)) return '';
+        var safe = safeSrc(photo);
+        if (safe) return safe;
+        // Bare stored path (uploads/…) → the local mirror, like tgPhotoUrl.
+        var p = photo.replace(/^\/+/, '');
+        if (p.indexOf('uploads/') === 0) return safeSrc('/admin/' + p);
+        return '';
+    }
+
+    /**
      * Returns the circle markup for one person.
      * @param {string} name      display name (escaped internally)
      * @param {string} [photo]   photo_url / member_file URL (optional)
@@ -105,10 +121,19 @@
             ' style="--tg-av:' + px + 'px" aria-hidden="true">' +
             '<span class="tg-av-letter">' + esc(initial(name)) + '</span>';
         if (src) {
-            out += '<img class="tg-av-img" src="' + esc(src) + '" alt=""' +
+            var attrs = ' class="tg-av-img" src="' + esc(src) + '" alt=""' +
                 ' width="' + px + '" height="' + px + '"' +
-                ' loading="lazy" decoding="async" referrerpolicy="no-referrer"' +
-                ' onerror="this.remove()">';
+                ' loading="lazy" decoding="async" referrerpolicy="no-referrer"';
+            var fb = originalSrc(photo);
+            if (fb && fb !== src) {
+                // Missing @N copy → retry the stored original once, then
+                // fall through to the letter-initial (self-removal).
+                attrs += ' data-fb="' + esc(fb) + '"' +
+                    ' onerror="if(!this.dataset.t&&this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb}else{this.remove()}"';
+            } else {
+                attrs += ' onerror="this.remove()"';
+            }
+            out += '<img' + attrs + '>';
         }
         return out + '</span>';
     }

@@ -450,6 +450,49 @@ class TelegramLadderTests(unittest.TestCase):
         self.assertIn("'path_original'", self.candidates)
         self.assertIn("'current_original'", self.candidates)
 
+    def test_viewer_says_no_image_instead_of_broken_icon(self):
+        # The fullscreen viewer takes the stored original as fallback and
+        # shows an explicit placeholder when there is nothing to show.
+        for rel in ("admin/dashboards/hr-dept.php", "admin/dashboards/info-dept.php"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("function openDocFullscreen(src, fb)", src, rel)
+            self.assertIn('id="viewer-empty"', src, rel)
+            self.assertIn("No image is uploaded", src, rel)
+            self.assertIn("img.onerror", src, rel)
+        # Both student photo tiles pass the original as the viewer's fb.
+        self.assertEqual(
+            2,
+            self.info_manage.count(
+                "openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>', "
+                "'<?= fixPath($m['student_photo_path']) ?>')"
+            ),
+        )
+        # 4 empty slots + 2 helper placeholders (+ wording in comments).
+        self.assertEqual(
+            6, self.info_manage.count("<span>No image is uploaded</span>")
+        )
+        # Guardian imgs retry the unsized member_file URL, then placeholder.
+        self.assertIn("function memberFileFallbackAttrs(", self.info_manage)
+        self.assertEqual(
+            3,
+            self.info_manage.count(
+                "memberFileFallbackAttrs($m['id'], 'guardian_photo_path')"
+            ),
+        )
+
+    def test_member_edit_shows_progress_and_live_preview(self):
+        self.assertIn('id="mm-progress"', self.info_manage)
+        self.assertIn("mm-progress-bar", self.info_manage)
+        self.assertIn('.mm-progress[hidden]{display:none!important;}', self.info_manage)
+        for rel in ("admin/dashboards/hr-dept.php", "admin/dashboards/info-dept.php"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("xhr.upload.onprogress", src, rel)
+            self.assertIn("XMLHttpRequest", src, rel)
+            self.assertIn("createObjectURL", src, rel)
+            # client-side cap mirrors MemberFileService::MAX_BYTES (5 MB)
+            self.assertIn("MAX_BYTES = 5242880", src, rel)
+            self.assertIn("#editMemberForm", src, rel)
+
 
 if __name__ == "__main__":
     unittest.main()

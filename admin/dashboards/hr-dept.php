@@ -3939,9 +3939,10 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
     let viewerIsDragging = false;
     let viewerStartX, viewerStartY;
 
-    function openDocFullscreen(src) {
+    function openDocFullscreen(src, fb) {
         const overlay = document.getElementById('imageViewerOverlay');
         const img = document.getElementById('viewer-img');
+        const empty = document.getElementById('viewer-empty');
         if(!overlay || !img) return;
 
         // Reset state
@@ -3949,10 +3950,33 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
         viewerRotation = 0;
         viewerPx = 0;
         viewerPy = 0;
-        
-        // Resolve absolute path
-        const fullUrl = new URL(src, window.location.href).href;
-        img.src = fullUrl;
+
+        const showEmpty = () => {
+            img.removeAttribute('src');
+            img.classList.add('hidden');
+            if (empty) empty.classList.remove('hidden');
+        };
+        const srcStr = (typeof src === 'string') ? src.trim() : '';
+        const fbStr = (typeof fb === 'string') ? fb.trim() : '';
+        if (!srcStr) {
+            // No photo uploaded — say so instead of a broken-image icon.
+            showEmpty();
+            overlay.classList.remove('hidden');
+            overlay.classList.add('flex');
+            return;
+        }
+
+        // Resolve absolute path; retry the stored original once on error.
+        img.classList.remove('hidden');
+        if (empty) empty.classList.add('hidden');
+        img.onerror = function () {
+            if (fbStr && img.getAttribute('src') !== fbStr) {
+                img.src = fbStr;
+            } else {
+                showEmpty();
+            }
+        };
+        img.src = new URL(srcStr, window.location.href).href;
         updateViewerTransform();
 
         overlay.classList.remove('hidden');
@@ -4035,6 +4059,9 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
         if (!formData.has('csrf_token') && typeof CSRF_TOKEN !== 'undefined') formData.append('csrf_token', CSRF_TOKEN);
         const btn = form.querySelector('button[type="submit"]');
         const alertBox = document.getElementById('mm-alert');
+        const prog = document.getElementById('mm-progress');
+        const progBar = document.getElementById('mm-progress-bar');
+        const progText = document.getElementById('mm-progress-text');
 
         if(btn) {
             btn.disabled = true;
@@ -4042,12 +4069,29 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
         }
         if (alertBox){ alertBox.style.display='none'; alertBox.className='mm-alert'; alertBox.innerHTML=''; }
 
-        fetch('/admin/info_manage_member.php', {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.json().catch(() => ({status:'error',message:'Invalid server response'})))
-        .then(data => {
+        const setProgress = (pct) => {
+            if (prog) prog.hidden = false;
+            if (progBar) progBar.style.width = pct + '%';
+            if (progText) progText.textContent = pct + '%';
+            if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Uploading… ' + pct + '%';
+        };
+        const hideProgress = () => {
+            if (prog) prog.hidden = true;
+            if (progBar) progBar.style.width = '0%';
+            if (progText) progText.textContent = '0%';
+        };
+        const restoreBtn = () => { if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; } };
+        const showError = (msg) => {
+            if (alertBox){
+                alertBox.className = 'mm-alert err';
+                alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
+                alertBox.style.display = 'flex';
+            } else {
+                alert('Error: ' + msg);
+            }
+        };
+        const finish = (data) => {
+            hideProgress();
             if(data.status === 'success') {
                 if (alertBox){
                     alertBox.className = 'mm-alert ok';
@@ -4061,31 +4105,79 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
                     else { closeManageSheet(); try { window.location.reload(); } catch(e2){} }
                 }, 700);
             } else {
-                const msg = (data && data.message) ? data.message : 'Unable to save.';
-                if (alertBox){
-                    alertBox.className = 'mm-alert err';
-                    alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
-                    alertBox.style.display = 'flex';
-                } else {
-                    alert('Error: ' + msg);
-                }
-                if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; }
+                showError((data && data.message) ? data.message : 'Unable to save.');
+                restoreBtn();
             }
-        })
-        .catch(err => {
-            const msg = 'Network error. Please try again.';
-            if (alertBox){
-                alertBox.className = 'mm-alert err';
-                alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
-                alertBox.style.display = 'flex';
-            } else {
-                alert(msg);
-            }
-            console.error(err);
-            if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; }
-        });
+        };
+
+        // XMLHttpRequest (not fetch) so photo bytes report real upload progress.
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/admin/info_manage_member.php');
+        xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) setProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        };
+        xhr.onload = () => {
+            let data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (err) { data = {status:'error', message:'Invalid server response'}; }
+            finish(data);
+        };
+        xhr.onerror = () => {
+            hideProgress();
+            showError('Network error. Please try again.');
+            restoreBtn();
+            console.error('member save failed');
+        };
+        xhr.send(formData);
         return false;
     }
+
+    // Live preview + client-side validation for the member photo/doc inputs.
+    document.addEventListener('change', function (ev) {
+        const input = ev.target;
+        if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
+        const form = input.closest ? input.closest('#editMemberForm') : null;
+        if (!form) return;
+        const MAX_BYTES = 5242880; // mirror MemberFileService::MAX_BYTES
+        const isPhoto = input.name === 'student_photo' || input.name === 'guardian_photo';
+        const wrap = input.closest('.mm-photo-wrap');
+        const group = wrap || input.parentElement;
+        const old = group ? group.querySelector('.mm-file-pick') : null;
+        if (old) old.remove();
+        if (input._previewUrl) { try { URL.revokeObjectURL(input._previewUrl); } catch (e2) {} input._previewUrl = null; }
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const pick = document.createElement('span');
+        pick.className = 'mm-file-pick';
+        pick.style.cssText = 'display:block;font-size:11px;margin-top:6px;';
+        const fail = (msg) => {
+            input.value = '';
+            pick.style.color = '#b91c1c';
+            pick.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ';
+            pick.appendChild(document.createTextNode(msg));
+            if (group) group.appendChild(pick);
+        };
+        if (file.size > MAX_BYTES) { fail('File is too large (max 5 MB).'); return; }
+        if (isPhoto && file.type.indexOf('image/') !== 0) { fail('Please choose an image file.'); return; }
+        if (!isPhoto && file.type && file.type !== 'application/pdf' && file.type.indexOf('image/') !== 0) { fail('Images or PDF only.'); return; }
+        if (isPhoto && file.type.indexOf('image/') === 0) {
+            const url = URL.createObjectURL(file);
+            input._previewUrl = url;
+            const ph = wrap ? wrap.querySelector('.ph') : null;
+            if (ph) {
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = 'Preview';
+                img.decoding = 'async';
+                ph.innerHTML = '';
+                ph.appendChild(img);
+            }
+        }
+        pick.style.color = '#15803d';
+        pick.innerHTML = '<i class="fas fa-check-circle"></i> ';
+        pick.appendChild(document.createTextNode(file.name + ' selected — uploads on Save'));
+        if (group) group.appendChild(pick);
+    });
+
 </script>
 
 <!-- Archive Verification Modal -->
@@ -4340,7 +4432,7 @@ function showDuplicateWarning(matches) {
                     </div>
                     <div class="flex-1 min-w-0">
                         <div class="flex items-start justify-between gap-2 mb-2">
-                            <div class="flex items-center gap-2 min-w-0">${window.TgAvatar?TgAvatar.html(fullName,m.student_photo_path,40):''}<h4 class="font-bold text-slate-800 text-sm min-w-0">${escapeHtml(fullName)}</h4></div>
+                            <div class="flex items-center gap-2 min-w-0">${window.TgAvatar?TgAvatar.html(fullName,m.photo_original||m.student_photo_path,40):''}<h4 class="font-bold text-slate-800 text-sm min-w-0">${escapeHtml(fullName)}</h4></div>
                             <span class="px-2 py-1 ${statusClass} rounded-lg text-[10px] font-bold flex-shrink-0">
                                 ${statusText}
                             </span>
@@ -4845,6 +4937,10 @@ const HrReports = (function () {
 <div id="imageViewerOverlay" class="fixed inset-0 z-[100] bg-slate-900/95 hidden items-center justify-center backdrop-blur-sm">
     <div id="img-container" class="w-full h-full flex items-center justify-center cursor-grab overflow-hidden relative">
         <img id="viewer-img" src="" class="max-w-[90%] max-h-[90%] shadow-2xl transition-transform duration-100 ease-out" draggable="false">
+        <div id="viewer-empty" class="hidden flex flex-col items-center justify-center gap-3 text-slate-300 select-none pointer-events-none">
+            <i class="fas fa-user text-5xl opacity-70"></i>
+            <div class="text-sm tracking-wide">No image is uploaded</div>
+        </div>
     </div>
 
     <div class="fixed bottom-8 left-1/2 -translate-x-1/2 bg-slate-800/90 backdrop-blur border border-white/10 rounded-full px-4 py-2 flex items-center gap-4 shadow-xl z-[101]">
