@@ -9,6 +9,7 @@
 namespace App\Services;
 
 require_once __DIR__ . '/EducationLabels.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 
 use InvalidArgumentException;
 use PDO;
@@ -140,6 +141,11 @@ final class MemberDirectoryService
 
         $members = [];
         while ($row = $statement->fetch(PDO::FETCH_ASSOC)) {
+            // Telegram-style avatars: every list row carries the public
+            // photo URL (student photos only — guardian photos never
+            // leave member_file.php). Additive field; existing clients
+            // are unaffected.
+            $row['photo_url'] = self::photoUrlFor($row['student_photo_path'] ?? null);
             $members[] = $row;
         }
         $statement->closeCursor();
@@ -168,6 +174,24 @@ final class MemberDirectoryService
             'pages' => $pages,
             'next_cursor' => $nextCursor,
         ];
+    }
+
+    /** Stored student photo path → public/local render URL ('' = none). */
+    private static function photoUrlFor(?string $path): string
+    {
+        $path = trim((string)$path);
+        if ($path === '' || strpos($path, 'private://') === 0) {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $path)) {
+            return $path;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        if ($r2 !== '') {
+            return $r2;
+        }
+        $p = ltrim($path, '/');
+        return strpos($p, 'uploads/') === 0 ? '/admin/' . $p : '/' . $p;
     }
 
     /** @return string[] */

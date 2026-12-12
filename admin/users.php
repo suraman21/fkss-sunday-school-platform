@@ -611,11 +611,11 @@ $currentStatus = (int) field_value('is_active', $editUser, $oldForm, 1);
                             <tr>
                                 <td><?php echo (int)$row['id']; ?></td>
                                 <td>
-                                    <?php echo e($row['username']); ?>
+                                    <div style="display:flex;align-items:center;gap:.55rem;min-width:0"><?php echo tgAvatarHtml($row['full_name'] ?: $row['username'], null, 30); ?><div style="min-width:0"><?php echo e($row['username']); ?>
                                     <br>
                                     <small style="color:#6b7280;">
                                         <?php echo e($row['full_name']); ?>
-                                    </small>
+                                    </small></div></div>
                                 </td>
                                 <td><?php echo e($row['role']); ?></td>
                                 <td>

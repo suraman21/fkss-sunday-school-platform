@@ -69,7 +69,7 @@ try {
             'SELECT m.id, m.member_code, m.student_name, m.full_name_am,'
             . ' m.father_name, m.grandfather_name, m.baptismal_name, m.gender,'
             . ' m.date_of_birth, m.status, m.current_section, m.age_group, m.is_teacher, m.is_staff,'
-            . ' m.phone_primary, m.phone_number,'
+            . ' m.phone_primary, m.phone_number, m.student_photo_path,'
             . ' (SELECT p.id FROM acm_persons p WHERE p.member_id = m.id ORDER BY p.id ASC LIMIT 1) AS person_id'
             . ' FROM members m'
             . " WHERE m.status <> 'archived' AND ("
@@ -153,7 +153,7 @@ acm_chrome_open('persons', 'Persons & accounts', 'One human, independently manag
             ?>
             <tr>
                 <td><span class="bg bg-info"><?= e((string)($rm['member_code'] ?? '—')) ?></span></td>
-                <td><span class="amharic"><?= e((string)($rm['full_name_am'] ?? $rm['student_name'] ?? '')) ?></span>
+                <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml(trim((string)($rm['full_name_am'] ?? $rm['student_name'] ?? '')), tgPhotoUrl($rm['student_photo_path'] ?? ''), 30) ?><span class="amharic" style="min-width:0"><?= e((string)($rm['full_name_am'] ?? $rm['student_name'] ?? '')) ?></span></span>
                     <?php if ($roles !== []): ?>
                         <span style="font-size:.62rem;color:var(--dim)"> · <?= e(implode(', ', $roles)) ?></span>
                     <?php endif; ?>
@@ -209,7 +209,7 @@ acm_chrome_open('persons', 'Persons & accounts', 'One human, independently manag
         <tbody>
         <?php foreach ($results as $row): ?>
             <tr>
-                <td><span class="amharic"><?= e((string)($row['full_name_am'] ?? '')) ?></span></td>
+                <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml((string)($row['full_name_am'] ?? $row['student_name'] ?? ''), tgPhotoUrl($row['student_photo_path'] ?? null), 30) ?><span class="amharic" style="min-width:0"><?= e((string)($row['full_name_am'] ?? '')) ?></span></span></td>
                 <td><?= e((string)($row['father_name'] ?? '—')) ?></td>
                 <td><?= e((string)($row['phone'] ?? '—')) ?></td>
                 <td><?= !empty($row['member_id']) ? '#' . (int)$row['member_id'] : '—' ?></td>

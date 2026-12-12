@@ -203,6 +203,7 @@ $_isImpersonating = !empty($_SESSION['original_admin_role']);
     <!-- Core JS — shared utilities for ALL dashboards -->
     <script src="/frontend/js/core.js?v=<?= filemtime(ROOT_PATH . '/frontend/js/core.js') ?>"></script>
     <script src="/admin/js/danger_confirm.js?v=<?= filemtime(ROOT_PATH . '/admin/js/danger_confirm.js') ?>"></script>
+    <script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
     
     <?php
     if (!empty($pageScripts) && is_array($pageScripts)) {

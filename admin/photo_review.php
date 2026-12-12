@@ -130,6 +130,7 @@ body {
   <div id="list">Loading…</div>
 </div>
 
+<script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
 <script>
 async function load() {
   try {
@@ -172,7 +173,7 @@ function render(items) {
         '<div class="thumb-label">Current</div>' +
         '<div class="badge-cur">No photo yet</div>';
     return '<div class="card" data-id="'+it.id+'">' +
-      '<div><h3>'+esc(it.member_name)+' '+esc(it.father_name||'')+'</h3>' +
+      '<div><h3 style="display:flex;align-items:center;gap:.55rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(((it.member_name||'')+' '+(it.father_name||'')).trim(),it.path,36):'')+'<span style="min-width:0">'+esc(it.member_name)+' '+esc(it.father_name||'')+'</span></h3>' +
         '<div class="meta"><span class="code-badge">'+esc(it.member_code||'—')+'</span>'+(it.field==='guardian_photo'?'Guardian photo':'Student photo')+'</div>' +
         '<div class="sub">New shot: '+esc(it.taken_at||'unknown')+'</div></div>' +
       '<div>'+curThumb+'</div>' +

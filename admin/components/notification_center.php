@@ -115,6 +115,7 @@ function ncRenderPanel(): string
     </div>
     <div class="nc-scrim" data-nc-scrim hidden></div>
     <script src="/admin/js/comm.js?v=<?= $v ?>" defer></script>
+    <script src="/admin/js/tg_avatar.js?v=<?= $v ?>" defer></script>
     <?php
     return ob_get_clean();
 }

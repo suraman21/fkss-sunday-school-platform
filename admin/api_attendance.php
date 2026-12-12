@@ -153,6 +153,7 @@ switch ($action) {
                 'father_name' => $row['father_name'] ?? '',
                 'member_code' => $row['member_code'] ?? '',
                 'gender' => $row['gender'] ?? '',
+                'photo_url' => $row['photo_url'] ?? '',
                 'attendance_id' => $att && !empty($att['id']) ? (int)$att['id'] : null,
                 'status' => $att['status'] ?? null,
                 'note' => $att['notes'] ?? '',

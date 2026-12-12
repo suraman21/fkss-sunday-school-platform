@@ -245,14 +245,7 @@ acm_chrome_open(
             <div class="v2-card-body">
                 <?php if ($member !== null): ?>
                     <div class="v2-identity">
-                        <div class="v2-photo">
-                            <?php if (($member['photo_path'] ?? '') !== ''): ?>
-                                <img src="<?= e((string)$member['photo_path']) ?>" alt=""
-                                     onerror="this.parentNode.innerHTML='<i class=&quot;fa-solid fa-user&quot;></i>'">
-                            <?php else: ?>
-                                <i class="fa-solid fa-user"></i>
-                            <?php endif; ?>
-                        </div>
+                        <div class="v2-photo"><?= tgAvatarHtml(trim((string)($member['full_name_am'] ?? $member['full_name_en'] ?? 'M')), ($member['photo_path'] ?? '') !== '' ? (string)$member['photo_path'] : null, 96) ?></div>
                         <div style="min-width:0">
                             <div class="v2-name amharic"><?= e((string)$member['full_name_am']) ?></div>
                             <?php if (($member['full_name_en'] ?? '') !== ''): ?>
@@ -397,7 +390,7 @@ acm_chrome_open(
                         $needed = $request['account_type'] === 'member' ? $linkMember : $linkGuardian;
                         ?>
                         <div class="v2-row" style="grid-template-columns:34px minmax(0,2fr) 120px 130px">
-                            <div class="v2-avatar"><i class="fa-solid fa-user"></i></div>
+                            <div class="v2-avatar" style="padding:0;overflow:hidden"><?= tgAvatarHtml(trim((string)($p['full_name_am'] ?? 'P')), null, 34) ?></div>
                             <div>
                                 <div class="v2-row-name amharic"><?= e((string)($p['full_name_am'] ?? '')) ?></div>
                                 <div class="v2-row-meta"><?= e((string)($p['phone'] ?? 'no phone')) ?></div>

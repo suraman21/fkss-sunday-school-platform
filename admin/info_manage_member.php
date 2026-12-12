@@ -1206,7 +1206,7 @@ $mmRoles = [
                                 </div>
                             <?php else: foreach ($famGuardians as $famG): ?>
                                 <div class="mm-fam-g">
-                                    <div class="av"><?= e($initials((string)($famG['display_name'] ?? 'G'))) ?></div>
+                                    <?= tgAvatarHtml((string)($famG['display_name'] ?? 'G'), null, 40) ?>
                                     <div class="who">
                                         <div class="nm"><?= e((string)$famG['display_name']) ?></div>
                                         <div class="meta">
@@ -1237,7 +1237,7 @@ $mmRoles = [
                                         $famSName = (string)($famS['student_name'] ?: ($famS['full_name_am'] ?? ''));
                                     ?>
                                     <a class="mm-sib" href="/admin/dashboard.php?member=<?= (int)$famS['id'] ?>" onclick="return window.MemberNav ? MemberNav.go(<?= (int)$m['id'] ?>, <?= (int)$famS['id'] ?>) : true;" title="Open <?= e($famSName) ?>">
-                                        <div class="av"><?= e($initials($famSName)) ?></div>
+                                        <?= tgAvatarHtml($famSName, tgPhotoUrl($famS['student_photo_path'] ?? null), 40) ?>
                                         <div>
                                             <div class="nm"><?= e($famSName) ?></div>
                                             <div class="meta"><?= e((string)($famS['member_code'] ?: 'no code')) ?><?= trim((string)($famS['current_section'] ?? '')) !== '' ? ' · '.e((string)$famS['current_section']) : '' ?></div>

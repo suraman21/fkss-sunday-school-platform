@@ -807,7 +807,7 @@ if (!in_array($activeSection, $saAllowedSections, true)) {
                                 <?php foreach ($users as $u): ?>
                                 <tr>
                                     <td><?= $u['id'] ?></td>
-                                    <td><?= e($u['username']) ?><br><small style="color:#7c8aa5"><?= e($u['full_name']) ?></small></td>
+                                    <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml($u['full_name'] ?: $u['username'], null, 30) ?><span style="min-width:0"><?= e($u['username']) ?><br><small style="color:#7c8aa5"><?= e($u['full_name']) ?></small></span></span></td>
                                     <td><?= e($u['role']) ?></td>
                                     <td><span class="badge <?= $u['is_active'] ? 'badge-active' : 'badge-inactive' ?>"><?= $u['is_active'] ? 'Active' : 'Inactive' ?></span></td>
                                     <td class="actions">

@@ -14,6 +14,9 @@
 
 // Load the main configuration file
 require_once __DIR__ . '/../config.php';
+// Telegram-style shared avatar primitive (tgAvatarHtml/tgAvatarRow) —
+// loaded for every admin page so person lists render one uniform circle.
+require_once __DIR__ . '/components/tg_avatar.php';
 
 // ============================================================
 // ADMIN-SPECIFIC SETTINGS (if needed in future)
