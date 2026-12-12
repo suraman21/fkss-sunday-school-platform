@@ -67,6 +67,24 @@ if (!function_exists('photoSrc')) {
         return $sized !== '' ? $sized : fixPath($storedPath);
     }
 }
+
+if (!function_exists('photoFallbackAttrs')) {
+    /**
+     * Attributes for a ladder photo <img> so a missing @N.webp rendition
+     * never shows a broken-image icon: on error, retry the original file
+     * once (always backfilled), then remove the element. Append right
+     * after src="…":  <img src="<?= photoSrc($p, 640) ?>"<?= photoFallbackAttrs($p) ?> …>
+     */
+    function photoFallbackAttrs(string $storedPath): string
+    {
+        $orig = fixPath($storedPath);
+        if ($orig === '') {
+            return ' onerror="this.remove()"';
+        }
+        return ' data-fallback="' . e($orig) . '"'
+            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.remove()}"';
+    }
+}
 if (!function_exists('field')) { 
     function field($n, $d = '') { return isset($_POST[$n]) ? trim($_POST[$n]) : $d; } 
 }
@@ -233,7 +251,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // File validation/storage is isolated from the UI and database update.
     $storeUpload = static function (string $field) use (&$newUploadedPaths): ?string {
-        $result = \App\Services\MemberFileService::storeRequestUpload($field);
+        try {
+            $result = \App\Services\MemberFileService::storeRequestUpload($field);
+        } catch (Throwable $uploadBoom) {
+            // Unexpected storage failure (R2/GD/temp): surface it as an
+            // upload error with its log reference — never the generic save error.
+            $uploadRef = reportInternalError('Member upload failed (' . $field . ')', $uploadBoom);
+            throw new InvalidArgumentException('The file could not be processed. (ref SSMS:' . $uploadRef . ')');
+        }
         if ($result['error'] !== null) {
             throw new InvalidArgumentException($result['error']);
         }
@@ -348,7 +373,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ] as $column => $newPath) {
             $oldPath = $cur[$column] ?? null;
             if ($newPath && $oldPath && $newPath !== $oldPath) {
-                \App\Services\MemberFileService::discard($oldPath);
+                try {
+                    \App\Services\MemberFileService::discard($oldPath);
+                } catch (Throwable $discardBoom) {
+                    error_log('Member file discard failed (best-effort) for member ' . $id . ': ' . $discardBoom->getMessage());
+                }
             }
         }
         // Audit the member update (enterprise accountability).
@@ -400,8 +429,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else { 
         $conn->rollback();
         foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
-        reportInternalError('Member update execution failed', $stmt->error);
-        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member.']);
+        $updateRef = reportInternalError('Member update execution failed', $stmt->error);
+        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
     $stmt->close();
     
@@ -415,8 +444,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$uploadsCommitted) {
             foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
         }
-        reportInternalError('Member update failed', $e);
-        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member.']);
+        $updateRef = reportInternalError('Member update failed', $e);
+        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
     exit;
 }
@@ -941,7 +970,7 @@ $mmRoles = [
             <div class="mm-photo-stack">
                 <div class="mm-photo" title="Student photo" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
                     <?php if (!empty($m['student_photo_path'])): ?>
-                        <img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" decoding="async">
+                        <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user"></i>
                     <?php endif; ?>
@@ -1287,7 +1316,7 @@ $mmRoles = [
                                 <div class="mm-photo-wrap">
                                     <div class="ph" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
                                         <?php if (!empty($m['student_photo_path'])): ?>
-                                            <img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" loading="lazy" decoding="async">
+                                            <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
                                             <div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div>
@@ -1653,7 +1682,7 @@ $mmRoles = [
                                 <div class="mm-photos">
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= photoSrc($m['student_photo_path'], 640) ?>" alt="Student" loading="lazy" decoding="async">
+                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
                                             <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Student</div>

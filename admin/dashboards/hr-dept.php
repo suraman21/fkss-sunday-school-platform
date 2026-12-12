@@ -4329,7 +4329,7 @@ function showDuplicateWarning(matches) {
         const statusClass = isArchived ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700';
         const statusText = isArchived ? 'ARCHIVED' : 'ACTIVE';
         const photoHtml = m.student_photo_path 
-            ? `<img src="${escapeAttr(m.student_photo_path)}" class="w-full h-full object-cover">`
+            ? `<img src="${escapeAttr(m.student_photo_path)}" class="w-full h-full object-cover" data-fb="${escapeAttr(m.photo_original || '')}" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute('src')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.parentElement.innerHTML='<i class=fa-solid fa-user text-slate-400 text-xl></i>';}">`
             : `<i class="fa-solid fa-user text-slate-400 text-xl"></i>`;
         
         return `

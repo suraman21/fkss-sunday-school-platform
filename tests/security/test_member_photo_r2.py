@@ -418,6 +418,38 @@ class TelegramLadderTests(unittest.TestCase):
         self.assertIn("PhotoUrls.sized", self.avatar_test)
         self.assertIn("MemberAvatar.bucketFor", self.avatar_test)
 
+    # ── fail-soft upload contract (a save must never die) ─────────────
+
+    def test_rendition_generation_never_fails_the_upload(self):
+        # A GD build without imagewebp — or any runtime problem inside the
+        # ladder writer — must skip renditions, never throw into the save.
+        self.assertIn("function_exists('imagewebp')", self.media)
+        self.assertIn("catch (\\Throwable $rendError)", self.media)
+        self.assertIn("rendition generation failed (fail-soft)", self.media)
+
+    def test_image_reencode_falls_back_to_the_original(self):
+        self.assertIn("catch (\\Throwable $reencError)", self.member_file_service)
+        self.assertIn("image re-encode failed (fail-soft)", self.member_file_service)
+
+    def test_member_edit_errors_carry_a_log_reference(self):
+        # Both POST failure paths report a reference that error.log also has.
+        self.assertEqual(
+            2, self.info_manage.count("Unable to update the member. (ref SSMS:")
+        )
+        self.assertIn("Member upload failed (", self.info_manage)
+
+    def test_photo_slots_retry_the_original_before_giving_up(self):
+        # photoSrc emits structural @N URLs; every slot falls back to the
+        # stored original onerror (header + two lazy imgs).
+        self.assertIn("function photoFallbackAttrs(", self.info_manage)
+        self.assertEqual(
+            3, self.info_manage.count("photoFallbackAttrs($m['student_photo_path'])")
+        )
+        # Duplicate-warning cards and the review queue retry too.
+        self.assertIn("'photo_original'", self.dup)
+        self.assertIn("'path_original'", self.candidates)
+        self.assertIn("'current_original'", self.candidates)
+
 
 if __name__ == "__main__":
     unittest.main()
