@@ -120,6 +120,7 @@ const pick = document.getElementById('pick');
 const prog = document.getElementById('prog');
 const bar = document.getElementById('bar');
 const result = document.getElementById('result');
+const CSRF_TOKEN = '<?= htmlspecialchars((string)(generateCsrfToken() ?? ''), ENT_QUOTES, 'UTF-8') ?>';
 pick.addEventListener('click', ()=>fileInput.click());
 fileInput.addEventListener('change', ()=>{ if (fileInput.files[0]) upload(fileInput.files[0]); });
 ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('dragover');}));
@@ -137,6 +138,7 @@ async function upload(file) {
   xhr.open('POST', '/admin/api_photo_zip_import.php?action=upload');
   xhr.setRequestHeader('Accept', 'application/json');
   xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+  xhr.setRequestHeader('X-CSRF-Token', CSRF_TOKEN);
   xhr.upload.onprogress = e=>{ if(e.lengthComputable) bar.style.width=(90*e.loaded/e.total + 5)+'%'; };
   xhr.onload = ()=>{
     bar.style.width='100%';

@@ -52,7 +52,14 @@ if ($action === 'list-pending') {
 }
 
 if ($action === 'decide' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-    $body = json_decode(file_get_contents('php://input'), true);
+    $rawBody = (string)file_get_contents('php://input');
+    $body = json_decode($rawBody, true);
+    $csrfToken = (string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? (is_array($body) ? ($body['csrf_token'] ?? '') : ''));
+    if (!validateCsrf($csrfToken)) {
+        http_response_code(403);
+        echo json_encode(['status' => 'error', 'message' => 'Security token expired. Please refresh and try again.']);
+        exit;
+    }
     if (!is_array($body)) {
         http_response_code(400);
         echo json_encode(['status' => 'error', 'message' => 'Invalid JSON body.']);

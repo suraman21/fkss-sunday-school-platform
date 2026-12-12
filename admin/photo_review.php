@@ -26,6 +26,7 @@ $title = 'Photo Review';
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= htmlspecialchars($title, ENT_QUOTES, 'UTF-8') ?> — <?= htmlspecialchars($schoolName, ENT_QUOTES, 'UTF-8') ?></title>
+<meta name="csrf-token" content="<?= htmlspecialchars((string)(generateCsrfToken() ?? ''), ENT_QUOTES, 'UTF-8') ?>">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" integrity="sha384-/o6I2CkkWC//PSjvWC/eYN7l3xM3tJm8ZzVkCOfp//W05QcE3mlGskpoHB6XqI+B" crossorigin="anonymous">
 <style>
 * { box-sizing: border-box; }
@@ -189,7 +190,7 @@ async function decide(id, decision, btn) {
   try {
     const r = await fetch('/admin/api_photo_candidates.php?action=decide',{
       method:'POST', credentials:'same-origin',
-      headers:{'Content-Type':'application/json'},
+      headers:{'Content-Type':'application/json','X-CSRF-Token':(document.querySelector('meta[name="csrf-token"]')||{}).content||''},
       body: JSON.stringify({candidate_id:id, decision:decision}),
     });
     const j = await r.json();

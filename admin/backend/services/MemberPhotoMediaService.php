@@ -63,6 +63,10 @@ final class MemberPhotoMediaService
     /** WebP quality for renditions (Telegram re-encodes at JPEG q80). */
     public const RENDITION_QUALITY = 78;
 
+    /** Hard caps — decompression-bomb guard for every decode path. */
+    public const MAX_DIMENSION = 16000;  // px per side
+    public const MAX_PIXELS = 64000000;  // 64 megapixels
+
     /**
      * Photos are content-addressed (random hex names), so every object
      * may be cached forever by browsers and the CDN edge.
@@ -116,6 +120,11 @@ final class MemberPhotoMediaService
     {
         $storedPath = ltrim(trim($storedPath), '/');
         if ($storedPath === '') {
+            return '';
+        }
+        // Quotes/control chars would break out of the HTML/JS attribute
+        // sinks downstream (onclick/src/data-fb) — reject at the source.
+        if (preg_match('/[\'"<>`\x00-\x1F\x7F]/', $storedPath)) {
             return '';
         }
         if (strpos($storedPath, self::PUBLIC_PHOTO_PREFIX) === 0) {
@@ -223,6 +232,56 @@ final class MemberPhotoMediaService
      *                           hooks pass false and own their temp)
      * @return list<int> sizes written
      */
+    /**
+     * Apply the EXIF Orientation tag before any re-encode/ladder work
+     * (returns the possibly re-created image). Re-encoding strips EXIF,
+     * which would otherwise leave phone photos rotation-tagless — i.e.
+     * sideways. Best-effort: without the exif extension it no-ops.
+     */
+    public static function applyExifOrientation(\GdImage $img, string $path): \GdImage
+    {
+        if (!function_exists('exif_read_data') || !function_exists('imageflip') || !function_exists('imagerotate')) {
+            return $img;
+        }
+        $info = @exif_read_data($path);
+        $orientation = (int)($info['Orientation'] ?? 1);
+        if ($orientation < 2 || $orientation > 8) {
+            return $img;
+        }
+        // EXIF spec mapping; imagerotate() angles are degrees counter-clockwise.
+        switch ($orientation) {
+            case 2:
+                imageflip($img, IMG_FLIP_HORIZONTAL);
+                break;
+            case 3:
+                $rot = imagerotate($img, 180, 0);
+                if ($rot instanceof \GdImage) { imagedestroy($img); $img = $rot; }
+                break;
+            case 4:
+                imageflip($img, IMG_FLIP_VERTICAL);
+                break;
+            case 5: // mirror horizontal, then rotate 270 CW
+                imageflip($img, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($img, 90, 0);
+                if ($rot instanceof \GdImage) { imagedestroy($img); $img = $rot; }
+                break;
+            case 6: // rotate 90 CW
+                $rot = imagerotate($img, -90, 0);
+                if ($rot instanceof \GdImage) { imagedestroy($img); $img = $rot; }
+                break;
+            case 7: // mirror horizontal, then rotate 90 CW
+                imageflip($img, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($img, -90, 0);
+                if ($rot instanceof \GdImage) { imagedestroy($img); $img = $rot; }
+                break;
+            case 8: // rotate 90 CCW
+                $rot = imagerotate($img, 90, 0);
+                if ($rot instanceof \GdImage) { imagedestroy($img); $img = $rot; }
+                break;
+        }
+        return $img;
+    }
+
     public static function generateRenditions(string $sourcePath, string $storedPath, ?array $onlySizes = null, bool $deleteSource = false): array
     {
         if (!is_file($sourcePath) || !is_readable($sourcePath)) {
@@ -236,14 +295,19 @@ final class MemberPhotoMediaService
             error_log('MemberPhotoMediaService: GD unavailable; skipping photo renditions.');
             return [];
         }
-        if (!extension_loaded('gd')) {
-            error_log('MemberPhotoMediaService: GD unavailable; skipping photo renditions.');
-            return [];
-        }
         if (!function_exists('imagewebp')) {
             // The ladder is .webp-only: without imagewebp nothing can be
             // written. Fail-soft by contract — the upload must not die.
             error_log('MemberPhotoMediaService: GD lacks imagewebp; skipping photo renditions.');
+            return [];
+        }
+        // Decompression-bomb guard: check declared dimensions BEFORE any
+        // decode (a tiny PNG can declare a gigantic canvas).
+        $dims = @getimagesize($sourcePath);
+        if ($dims === false || $dims[0] < 8 || $dims[1] < 8
+            || $dims[0] > self::MAX_DIMENSION || $dims[1] > self::MAX_DIMENSION
+            || ($dims[0] * $dims[1]) > self::MAX_PIXELS) {
+            error_log('MemberPhotoMediaService: source image dimensions out of bounds; skipping renditions.');
             return [];
         }
         $written = [];
@@ -264,6 +328,7 @@ final class MemberPhotoMediaService
             if (!($img instanceof \GdImage)) {
                 return [];
             }
+            $img = self::applyExifOrientation($img, $sourcePath);
             $sw = imagesx($img);
             $sh = imagesy($img);
             $side = min($sw, $sh);
@@ -287,7 +352,14 @@ final class MemberPhotoMediaService
                 if (!($canvas instanceof \GdImage)) {
                     continue;
                 }
-                imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
+                if ($mime === 'image/jpeg' || $mime === 'image/bmp' || $mime === 'image/x-ms-bmp' || $mime === 'image/gif') {
+                    imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
+                } else {
+                    // Keep PNG/WebP transparency instead of a white halo.
+                    imagealphablending($canvas, false);
+                    imagesavealpha($canvas, true);
+                    imagefill($canvas, 0, 0, imagecolorallocatealpha($canvas, 255, 255, 255, 127));
+                }
                 imagecopyresampled($canvas, $img, 0, 0, $sx, $sy, $target, $target, $side, $side);
 
                 if (self::isConfigured()) {
