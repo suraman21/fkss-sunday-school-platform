@@ -139,10 +139,17 @@ class _LadderImage extends StatefulWidget {
   const _LadderImage({
     required this.url,
     required this.cacheWidth,
+    this.fallbackUrl,
     this.fit = BoxFit.cover,
   });
 
   final String url;
+
+  /// Original (unsized) photo URL, tried once when the ladder copy is
+  /// missing — the web photoFallbackAttrs chain: ladder → original →
+  /// letter-initial. Old photos predate the rendition ladder, so a
+  /// missing `{stem}@{n}.webp` must never hide a photo that exists.
+  final String? fallbackUrl;
   final int cacheWidth;
   final BoxFit fit;
 
@@ -156,15 +163,25 @@ class _LadderImageState extends State<_LadderImage> {
   @override
   void initState() {
     super.initState();
-    _future = _PhotoDiskCache.fileFor(widget.url);
+    _future = _resolve();
   }
 
   @override
   void didUpdateWidget(_LadderImage old) {
     super.didUpdateWidget(old);
-    if (old.url != widget.url) {
-      _future = _PhotoDiskCache.fileFor(widget.url);
+    if (old.url != widget.url || old.fallbackUrl != widget.fallbackUrl) {
+      _future = _resolve();
     }
+  }
+
+  /// Ladder copy first (Telegram method), then the original URL — the
+  /// same chain the web photoFallbackAttrs() renders into its <img>.
+  Future<File?> _resolve() async {
+    final file = await _PhotoDiskCache.fileFor(widget.url);
+    if (file != null) return file;
+    final fallback = widget.fallbackUrl;
+    if (fallback == null || fallback == widget.url) return null;
+    return _PhotoDiskCache.fileFor(fallback);
   }
 
   @override
@@ -240,6 +257,12 @@ class MemberAvatar extends StatelessWidget {
     final dim = radius * 2;
     final dpr = MediaQuery.of(context).devicePixelRatio;
     final sizedUrl = PhotoUrls.sized(photoUrl, bucketFor(radius));
+    // Ladder copy when derivable, otherwise the original URL directly
+    // (web photoSrc() behaves the same in local mode) — and always keep
+    // the original around as the second attempt when a ladder step was
+    // derived but the rendition does not exist yet.
+    final original = (photoUrl != null && photoUrl!.isNotEmpty) ? photoUrl : null;
+    final primaryUrl = sizedUrl ?? original;
     return ClipOval(
       child: SizedBox(
         width: dim,
@@ -261,10 +284,11 @@ class MemberAvatar extends StatelessWidget {
                 ),
               ),
             ),
-            if (sizedUrl != null)
+            if (primaryUrl != null)
               Positioned.fill(
                 child: _LadderImage(
-                  url: sizedUrl,
+                  url: primaryUrl,
+                  fallbackUrl: sizedUrl != null ? original : null,
                   // Decode at device pixels for this circle, never at the
                   // photo's intrinsic size (memory guard).
                   cacheWidth: (dim * dpr).round(),
