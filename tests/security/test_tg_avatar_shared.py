@@ -219,6 +219,21 @@ class TestMarkupContract:
         assert "max(16, min(256, $px))" in PHP
         assert "Math.max(16, Math.min(256," in JS
 
+    def test_missing_ladder_retries_the_original_first(self):
+        # A missing @N.webp copy must fall back to the stored original
+        # (data-fb) before the letter-initial shows — never a broken icon.
+        for src in (PHP, JS):
+            assert "data-fb" in src
+            assert "this.dataset.fb" in src
+            assert "this.dataset.t=1" in src
+            # the plain self-removal survives for the no-fallback case
+            assert 'onerror="this.remove()"' in src
+        assert "function tgAvatarOriginalSrc" in PHP
+        assert "function originalSrc" in JS
+        # ladder siblings never fabricate an unrecoverable original
+        assert r"/@\d+\.webp$/i" in PHP
+        assert r"/@\d+\.webp$/i" in JS
+
 
 # --------------------------------------------------------------------- #
 # 6. Escaping -- no raw interpolation of name/photo into markup

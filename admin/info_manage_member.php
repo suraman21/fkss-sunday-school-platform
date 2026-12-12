@@ -72,17 +72,38 @@ if (!function_exists('photoFallbackAttrs')) {
     /**
      * Attributes for a ladder photo <img> so a missing @N.webp rendition
      * never shows a broken-image icon: on error, retry the original file
-     * once (always backfilled), then remove the element. Append right
-     * after src="…":  <img src="<?= photoSrc($p, 640) ?>"<?= photoFallbackAttrs($p) ?> …>
+     * once (always backfilled), then swap in the shared "No image is
+     * uploaded" placeholder. Append right after src="…":
+     *   <img src="<?= photoSrc($p, 640) ?>"<?= photoFallbackAttrs($p) ?> …>
      */
     function photoFallbackAttrs(string $storedPath): string
     {
         $orig = fixPath($storedPath);
+        // Unquoted HTML attrs keep the JS single-quoted string intact.
+        $placeholder = '<div class=ph-empty><i class=fas fa-user></i><span>No image is uploaded</span></div>';
         if ($orig === '') {
-            return ' onerror="this.remove()"';
+            return ' onerror="this.outerHTML=\'' . $placeholder . '\'"';
         }
         return ' data-fallback="' . e($orig) . '"'
-            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.remove()}"';
+            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.outerHTML=\'' . $placeholder . '\'}"';
+    }
+}
+
+if (!function_exists('memberFileFallbackAttrs')) {
+    /**
+     * Attributes for a guardian/member_file <img>: retry the original
+     * (unsized) URL once — ?size= renditions may not exist yet — then
+     * swap in the shared "No image is uploaded" placeholder.
+     */
+    function memberFileFallbackAttrs(int $memberId, string $field): string
+    {
+        $orig = memberFileUrl($memberId, $field);
+        $placeholder = '<div class=ph-empty><i class=fas fa-user-group></i><span>No image is uploaded</span></div>';
+        if ($orig === '') {
+            return ' onerror="this.outerHTML=\'' . $placeholder . '\'"';
+        }
+        return ' data-fallback="' . e($orig) . '"'
+            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.outerHTML=\'' . $placeholder . '\'}"';
     }
 }
 if (!function_exists('field')) { 
@@ -637,6 +658,14 @@ $fullName = trim($m['student_name'] . ' ' . $m['father_name'] . ' ' . $m['grandf
 }
 .mm-alert.ok{background:var(--school-success-bg,rgba(34,197,94,.1));color:#14532d;border-color:rgba(34,197,94,.25);}
 .mm-alert.err{background:var(--school-danger-bg,rgba(239,68,68,.1));color:#7f1d1d;border-color:rgba(239,68,68,.25);}
+.mm-progress{display:flex;align-items:center;gap:8px;padding:8px 14px 0;}
+.mm-progress[hidden]{display:none!important;}
+.mm-progress-track{flex:1;height:6px;background:rgba(128,0,0,.12);border-radius:999px;overflow:hidden;}
+.mm-progress-bar{height:100%;width:0;background:#800000;border-radius:999px;transition:width .15s ease;}
+.mm-progress-text{font-size:11px;color:var(--school-text-muted,#64748b);min-width:36px;text-align:right;}
+.mm-photo .ph-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;color:var(--school-text-muted,#94a3b8);gap:4px;text-align:center;padding:6px;box-sizing:border-box;}
+.mm-photo .ph-empty i{font-size:26px;}
+.mm-photo .ph-empty span{font-size:9px;line-height:1.25;}
 
 /* ── Content container ───────────────────────────────────── */
 .mm-content{padding:18px;padding-bottom:30px;}
@@ -968,7 +997,7 @@ $mmRoles = [
     <div class="mm-hero">
         <div class="mm-hero-row">
             <div class="mm-photo-stack">
-                <div class="mm-photo" title="Student photo" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
+                <div class="mm-photo" title="<?= empty($m['student_photo_path']) ? 'No image is uploaded' : 'Student photo' ?>" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>', '<?= fixPath($m['student_photo_path']) ?>')">
                     <?php if (!empty($m['student_photo_path'])): ?>
                         <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" decoding="async">
                     <?php else: ?>
@@ -977,9 +1006,9 @@ $mmRoles = [
                     <span class="mm-photo-label">Student</span>
                 </div>
                 <?php if (!empty($m['guardian_photo_path']) || !empty($m['guardian_name'])): ?>
-                <div class="mm-photo guard" title="Guardian photo" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
+                <div class="mm-photo guard" title="<?= empty($m['guardian_photo_path']) ? 'No image is uploaded' : 'Guardian photo' ?>" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                     <?php if (!empty($m['guardian_photo_path'])): ?>
-                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" decoding="async">
+                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user-group" style="font-size:22px;"></i>
                     <?php endif; ?>
@@ -1314,12 +1343,12 @@ $mmRoles = [
                         <div class="mm-card-body">
                             <div class="mm-photos">
                                 <div class="mm-photo-wrap">
-                                    <div class="ph" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>')">
+                                    <div class="ph" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>', '<?= fixPath($m['student_photo_path']) ?>')">
                                         <?php if (!empty($m['student_photo_path'])): ?>
                                             <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
-                                            <div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div>
+                                            <div class="ph-empty"><i class="fas fa-user"></i><span>No image is uploaded</span></div>
                                         <?php endif; ?>
                                     </div>
                                     <div class="lbl">Student</div>
@@ -1327,10 +1356,10 @@ $mmRoles = [
                                 <div class="mm-photo-wrap">
                                     <div class="ph" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                                         <?php if (!empty($m['guardian_photo_path'])): ?>
-                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" loading="lazy" decoding="async">
+                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
-                                            <div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div>
+                                            <div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No image is uploaded</span></div>
                                         <?php endif; ?>
                                     </div>
                                     <div class="lbl">Guardian</div>
@@ -1683,15 +1712,15 @@ $mmRoles = [
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
                                             <?php if (!empty($m['student_photo_path'])): ?><img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
-                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div><?php endif; ?>
+                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No image is uploaded</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Student</div>
                                         <input type="file" name="student_photo" accept="image/*" class="mm-input" style="margin-top:10px;padding:8px;font-size:12px">
                                     </div>
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>" alt="Guardian" loading="lazy" decoding="async">
-                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div><?php endif; ?>
+                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" loading="lazy" decoding="async">
+                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No image is uploaded</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Guardian</div>
                                         <input type="file" name="guardian_photo" accept="image/*" class="mm-input" style="margin-top:10px;padding:8px;font-size:12px">
@@ -1768,6 +1797,10 @@ $mmRoles = [
                     </div><!-- /edit-side -->
                 </div>
 
+                <div class="mm-progress" id="mm-progress" hidden>
+                    <div class="mm-progress-track"><div class="mm-progress-bar" id="mm-progress-bar"></div></div>
+                    <span class="mm-progress-text" id="mm-progress-text">0%</span>
+                </div>
                 <div class="mm-savebar">
                     <button type="button" class="mm-fam-btn" onclick="switchManageTab('preview')" style="padding:10px 14px"><i class="fas fa-xmark"></i> Cancel</button>
                     <div class="sec">Unsaved changes are not submitted until you save.</div>
