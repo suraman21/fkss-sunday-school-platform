@@ -61,6 +61,16 @@ $appBuild = if ($parts.Count -gt 1) { $parts[1] } else { '0' }
 Write-Host ""
 Write-Host "Building FKSS $appVersion (build $appBuild)" -ForegroundColor Green
 
+# ── 1b. Identity from the tree: production main declares
+#        com.arkeonethiopia.fkss; the dev beta line declares
+#        com.arkeonethiopia.fkss.beta (installs beside production).
+#        The APK gate must demand whatever THIS checkout builds.
+$gradleText = Get-Content -Raw 'android/app/build.gradle'
+$idMatch = [regex]::Match($gradleText, 'applicationId\s*=\s*"([^"]+)"')
+if (-not $idMatch.Success) { throw 'Could not read applicationId from android/app/build.gradle' }
+$applicationId = $idMatch.Groups[1].Value
+Write-Host "Application id: $applicationId"
+
 if ($Clean) { Invoke-Step 'flutter clean' { flutter clean } }
 Invoke-Step 'flutter pub get --enforce-lockfile' { flutter pub get --enforce-lockfile }
 
@@ -91,7 +101,7 @@ function Add-Artifact {
         # Resolve provider separators before passing a path to a native tool;
         # this also exercises the owner procedure on Linux PowerShell in CI.
         $resolvedSource = (Resolve-Path $Source).Path
-        & $python.Source @pythonArgs scripts/verify_android_apk.py $resolvedSource --abis $abis --version $appVersion --version-code $appBuild --report (Join-Path $outDir $reportName)
+        & $python.Source @pythonArgs scripts/verify_android_apk.py $resolvedSource --abis $abis --version $appVersion --version-code $appBuild --package $applicationId --report (Join-Path $outDir $reportName)
     }
     Copy-Item $Source $dest -Force
     $hash = (Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower()
