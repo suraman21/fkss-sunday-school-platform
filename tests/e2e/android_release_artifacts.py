@@ -34,7 +34,7 @@ def local_file(directory, name):
     return path
 
 
-def check_set(directory):
+def check_set(directory, expected_package='com.arkeonethiopia.fkss'):
     manifest = json.loads((directory / 'release-manifest.json').read_text(encoding='utf-8-sig'))
     items = manifest['artifacts']
     if len(items) != len(KINDS) or {item['kind'] for item in items} != set(KINDS):
@@ -50,7 +50,11 @@ def check_set(directory):
             raise ValueError(f'{kind}: APK/report/manifest hash mismatch')
         if report['version'] != manifest['app_version'] or report['version_code'] != int(manifest['app_build']):
             raise ValueError(f'{kind}: universal/per-device version mismatch')
-        if report['package'] != 'com.arkeonethiopia.fkss' or report['min_sdk'] > 24 or report['target_sdk'] < 36:
+        # Identity = the package THIS tree declares (CI passes it from
+        # android/app/build.gradle): production main pins com.arkeonethiopia.fkss,
+        # the dev beta line pins com.arkeonethiopia.fkss.beta. The default keeps
+        # the production pin for direct/scripted invocations.
+        if report['package'] != expected_package or report['min_sdk'] > 24 or report['target_sdk'] < 36:
             raise ValueError(f'{kind}: package or SDK support mismatch')
         abis = {value['abi'] for value in report['native_libraries'].values()}
         if abis != KINDS[kind]:
@@ -140,8 +144,10 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--summary', type=Path, help='Append complete CI verification records to the step summary')
+    parser.add_argument('--expected-package', default='com.arkeonethiopia.fkss',
+                        help='Application id this tree declares (build.gradle applicationId)')
     args = parser.parse_args()
-    artifacts = check_set(args.directory)
+    artifacts = check_set(args.directory, args.expected_package)
     publication = inspect_publication(artifacts)
     result = {'scope': 'Real built artifact/SDK and PHP inspection; NOT device execution or owner signing acceptance.',
               'artifacts': {kind: {k: str(v) if isinstance(v, Path) else v for k, v in item.items()}
