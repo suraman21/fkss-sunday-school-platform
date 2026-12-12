@@ -262,37 +262,44 @@ final class MemberFileService
             error_log('MemberFileService: GD not available; skipping image re-encode.');
             return null;
         }
-        $img = null;
-        switch ($mime) {
-            case 'image/jpeg': $img = @imagecreatefromjpeg($source); break;
-            case 'image/png':  $img = @imagecreatefrompng($source); break;
-            case 'image/gif':  $img = @imagecreatefromgif($source); break;
-            case 'image/webp': $img = function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($source) : null; break;
-            case 'image/bmp':
-            case 'image/x-ms-bmp': $img = function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($source) : null; break;
-        }
-        if (!($img instanceof \GdImage)) {
-            return null;
-        }
-        $tmp = tempnam(sys_get_temp_dir(), 'reenc_');
-        if ($tmp === false) {
+        try {
+            $img = null;
+            switch ($mime) {
+                case 'image/jpeg': $img = @imagecreatefromjpeg($source); break;
+                case 'image/png':  $img = @imagecreatefrompng($source); break;
+                case 'image/gif':  $img = @imagecreatefromgif($source); break;
+                case 'image/webp': $img = function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($source) : null; break;
+                case 'image/bmp':
+                case 'image/x-ms-bmp': $img = function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($source) : null; break;
+            }
+            if (!($img instanceof \GdImage)) {
+                return null;
+            }
+            $tmp = tempnam(sys_get_temp_dir(), 'reenc_');
+            if ($tmp === false) {
+                imagedestroy($img);
+                return null;
+            }
+            $ok = false;
+            switch ($extension) {
+                case 'jpg':  $ok = @imagejpeg($img, $tmp, 90); break;
+                case 'png':  $ok = @imagepng($img, $tmp, 6); break;
+                case 'gif':  $ok = @imagegif($img, $tmp); break;
+                case 'webp': $ok = function_exists('imagewebp') ? @imagewebp($img, $tmp, 90) : false; break;
+                case 'bmp':  $ok = function_exists('imagebmp') ? @imagebmp($img, $tmp) : false; break;
+            }
             imagedestroy($img);
+            if (!$ok || !is_file($tmp) || filesize($tmp) <= 0) {
+                @unlink($tmp);
+                return null;
+            }
+            return $tmp;
+        } catch (\Throwable $reencError) {
+            // Contract: a re-encode problem falls back to the ORIGINAL
+            // upload — it never fails the save that triggered it.
+            error_log('MemberFileService: image re-encode failed (fail-soft): ' . $reencError->getMessage());
             return null;
         }
-        $ok = false;
-        switch ($extension) {
-            case 'jpg':  $ok = @imagejpeg($img, $tmp, 90); break;
-            case 'png':  $ok = @imagepng($img, $tmp, 6); break;
-            case 'gif':  $ok = @imagegif($img, $tmp); break;
-            case 'webp': $ok = function_exists('imagewebp') ? @imagewebp($img, $tmp, 90) : false; break;
-            case 'bmp':  $ok = function_exists('imagebmp') ? @imagebmp($img, $tmp) : false; break;
-        }
-        imagedestroy($img);
-        if (!$ok || !is_file($tmp) || filesize($tmp) <= 0) {
-            @unlink($tmp);
-            return null;
-        }
-        return $tmp;
     }
 
     private static function detectMime(string $path): string

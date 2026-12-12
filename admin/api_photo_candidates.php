@@ -118,6 +118,11 @@ function pendingCandidates(mysqli $conn): array {
         $currentR2 = $row['current_path']
             ? \App\Services\MemberPhotoMediaService::publicUrlSized((string)$row['current_path'], 640)
             : '';
+        // Originals (never ladder steps) for the thumb's onerror retry.
+        $photoOriginal = photoCandidateOriginalUrl((string)($row['stored_path'] ?? ''));
+        $currentOriginal = $row['current_path']
+            ? photoCandidateOriginalUrl((string)$row['current_path'])
+            : null;
         $items[] = [
             'id' => (int)$row['id'],
             'member_id' => (int)$row['member_id'],
@@ -126,6 +131,7 @@ function pendingCandidates(mysqli $conn): array {
             'father_name' => $row['father_name'] ?? '',
             'field' => $row['field'],
             'path' => $photoR2 !== '' ? $photoR2 : '/' . ltrim((string)$row['stored_path'], '/'),
+            'path_original' => $photoOriginal,
             'mime' => $row['mime'],
             'byte_size' => (int)$row['byte_size'],
             'width' => (int)$row['width'],
@@ -136,11 +142,29 @@ function pendingCandidates(mysqli $conn): array {
             'current_path' => $row['current_path']
                 ? ($currentR2 !== '' ? $currentR2 : '/' . ltrim((string)$row['current_path'], '/'))
                 : null,
+            'current_original' => $currentOriginal,
             'current_taken_at' => $row['current_taken_at'],
             'has_current' => !empty($row['current_id']),
         ];
     }
     return $items;
+}
+
+function photoCandidateOriginalUrl(string $stored): string
+{
+    $stored = trim($stored);
+    if ($stored === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $stored)) {
+        return $stored;
+    }
+    $r2 = \App\Services\MemberPhotoMediaService::publicUrl($stored);
+    if ($r2 !== '') {
+        return $r2;
+    }
+    $p = ltrim($stored, '/');
+    return strpos($p, 'uploads/') === 0 ? '/admin/' . $p : '/' . $p;
 }
 
 function decideCandidate(mysqli $conn, int $candidateId, string $decision, int $adminId): array {

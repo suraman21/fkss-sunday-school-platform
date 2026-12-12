@@ -236,82 +236,99 @@ final class MemberPhotoMediaService
             error_log('MemberPhotoMediaService: GD unavailable; skipping photo renditions.');
             return [];
         }
-        $mime = '';
-        if (class_exists('finfo')) {
-            $mime = strtolower((string)(new \finfo(FILEINFO_MIME_TYPE))->file($sourcePath));
-        }
-        $img = null;
-        switch ($mime) {
-            case 'image/jpeg': $img = function_exists('imagecreatefromjpeg') ? @imagecreatefromjpeg($sourcePath) : null; break;
-            case 'image/png':  $img = function_exists('imagecreatefrompng') ? @imagecreatefrompng($sourcePath) : null; break;
-            case 'image/gif':  $img = function_exists('imagecreatefromgif') ? @imagecreatefromgif($sourcePath) : null; break;
-            case 'image/webp': $img = function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : null; break;
-            case 'image/bmp':
-            case 'image/x-ms-bmp': $img = function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($sourcePath) : null; break;
-        }
-        if (!($img instanceof \GdImage)) {
+        if (!extension_loaded('gd')) {
+            error_log('MemberPhotoMediaService: GD unavailable; skipping photo renditions.');
             return [];
         }
-        $sw = imagesx($img);
-        $sh = imagesy($img);
-        $side = min($sw, $sh);
-        if ($side < 8) {
-            imagedestroy($img);
+        if (!function_exists('imagewebp')) {
+            // The ladder is .webp-only: without imagewebp nothing can be
+            // written. Fail-soft by contract — the upload must not die.
+            error_log('MemberPhotoMediaService: GD lacks imagewebp; skipping photo renditions.');
             return [];
         }
-        $sx = intdiv($sw - $side, 2);
-        $sy = intdiv($sh - $side, 2);
-        $sizes = $onlySizes === null
-            ? self::RENDITION_SIZES
-            : array_values(array_intersect($onlySizes, self::RENDITION_SIZES));
-
         $written = [];
-        foreach ($sizes as $size) {
-            // Never upscale: a small source keeps its own dimension.
-            $target = min((int)$size, $side);
-            if ($target < 8) {
-                continue;
+        try {
+            $mime = '';
+            if (class_exists('finfo')) {
+                $mime = strtolower((string)(new \finfo(FILEINFO_MIME_TYPE))->file($sourcePath));
             }
-            $canvas = imagecreatetruecolor($target, $target);
-            if (!($canvas instanceof \GdImage)) {
-                continue;
+            $img = null;
+            switch ($mime) {
+                case 'image/jpeg': $img = function_exists('imagecreatefromjpeg') ? @imagecreatefromjpeg($sourcePath) : null; break;
+                case 'image/png':  $img = function_exists('imagecreatefrompng') ? @imagecreatefrompng($sourcePath) : null; break;
+                case 'image/gif':  $img = function_exists('imagecreatefromgif') ? @imagecreatefromgif($sourcePath) : null; break;
+                case 'image/webp': $img = function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : null; break;
+                case 'image/bmp':
+                case 'image/x-ms-bmp': $img = function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($sourcePath) : null; break;
             }
-            imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
-            imagecopyresampled($canvas, $img, 0, 0, $sx, $sy, $target, $target, $side, $side);
+            if (!($img instanceof \GdImage)) {
+                return [];
+            }
+            $sw = imagesx($img);
+            $sh = imagesy($img);
+            $side = min($sw, $sh);
+            if ($side < 8) {
+                imagedestroy($img);
+                return [];
+            }
+            $sx = intdiv($sw - $side, 2);
+            $sy = intdiv($sh - $side, 2);
+            $sizes = $onlySizes === null
+                ? self::RENDITION_SIZES
+                : array_values(array_intersect($onlySizes, self::RENDITION_SIZES));
 
-            if (self::isConfigured()) {
-                $rKey = self::renditionKey($storedPath, (int)$size);
-                $tmp = tempnam(sys_get_temp_dir(), 'mrend_');
-                $ok = false;
-                if ($tmp !== false && @imageewebp($canvas, $tmp, self::RENDITION_QUALITY)) {
-                    $len = (int)@filesize($tmp);
-                    $url = self::presign('PUT', $rKey, 900, [
-                        'content-type' => 'image/webp',
-                        'content-length' => (string)$len,
-                        'cache-control' => self::IMMUTABLE_CACHE,
-                    ]);
-                    $ok = $len > 0 && self::putFile($url, $tmp, 'image/webp', $len);
+            foreach ($sizes as $size) {
+                // Never upscale: a small source keeps its own dimension.
+                $target = min((int)$size, $side);
+                if ($target < 8) {
+                    continue;
                 }
-                if ($tmp !== false) {
-                    @unlink($tmp);
+                $canvas = imagecreatetruecolor($target, $target);
+                if (!($canvas instanceof \GdImage)) {
+                    continue;
                 }
-                if ($ok) {
-                    $written[] = (int)$size;
+                imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
+                imagecopyresampled($canvas, $img, 0, 0, $sx, $sy, $target, $target, $side, $side);
+
+                if (self::isConfigured()) {
+                    $rKey = self::renditionKey($storedPath, (int)$size);
+                    $tmp = tempnam(sys_get_temp_dir(), 'mrend_');
+                    $ok = false;
+                    if ($tmp !== false && @imageewebp($canvas, $tmp, self::RENDITION_QUALITY)) {
+                        $len = (int)@filesize($tmp);
+                        $url = self::presign('PUT', $rKey, 900, [
+                            'content-type' => 'image/webp',
+                            'content-length' => (string)$len,
+                            'cache-control' => self::IMMUTABLE_CACHE,
+                        ]);
+                        $ok = $len > 0 && self::putFile($url, $tmp, 'image/webp', $len);
+                    }
+                    if ($tmp !== false) {
+                        @unlink($tmp);
+                    }
+                    if ($ok) {
+                        $written[] = (int)$size;
+                    }
+                } else {
+                    $local = self::localRenditionPath($storedPath, (int)$size);
+                    if ($local !== null && @imageewebp($canvas, $local, self::RENDITION_QUALITY)) {
+                        @chmod($local, 0644);
+                        $written[] = (int)$size;
+                    }
                 }
-            } else {
-                $local = self::localRenditionPath($storedPath, (int)$size);
-                if ($local !== null && @imageewebp($canvas, $local, self::RENDITION_QUALITY)) {
-                    @chmod($local, 0644);
-                    $written[] = (int)$size;
-                }
+                imagedestroy($canvas);
             }
-            imagedestroy($canvas);
+            imagedestroy($img);
+            if ($deleteSource && is_file($sourcePath)) {
+                @unlink($sourcePath);
+            }
+            return $written;
+        } catch (\Throwable $rendError) {
+            // FAIL-SOFT contract: a rendition problem never fails the upload
+            // or backfill that triggered it — display falls back to original.
+            error_log('MemberPhotoMediaService: rendition generation failed (fail-soft): ' . $rendError->getMessage());
+            return $written;
         }
-        imagedestroy($img);
-        if ($deleteSource && is_file($sourcePath)) {
-            @unlink($sourcePath);
-        }
-        return $written;
     }
 
     /** Local-disk target for a rendition when R2 is not configured. */

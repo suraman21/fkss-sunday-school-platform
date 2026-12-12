@@ -162,11 +162,11 @@ function render(items) {
     return;
   }
   root.innerHTML = items.map(it => {
-    const newThumb = '<div class="thumb new"><img src="'+esc(it.path)+'?r='+it.id+'" alt="" onerror="this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>Unavailable</div>\'"></div>' +
+    const newThumb = '<div class="thumb new"><img src="'+esc(it.path)+'?r='+it.id+'" data-fb="'+esc(it.path_original||'')+'" alt="" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute(\'src\')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>Unavailable</div>\';}"></div>' +
       '<div class="thumb-label">New candidate</div>' +
       '<div class="badge-new"><i class="fa-solid fa-user"></i> '+esc(it.operator_name)+' · '+humanBytes(it.byte_size)+'</div>';
     const curThumb = it.has_current
-      ? '<div class="thumb"><img src="'+esc(it.current_path)+'?r=c'+it.id+'" alt="" onerror="this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>None</div>\'"></div>' +
+      ? '<div class="thumb"><img src="'+esc(it.current_path)+'?r=c'+it.id+'" data-fb="'+esc(it.current_original||'')+'" alt="" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute(\'src\')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>None</div>\';}"></div>' +
         '<div class="thumb-label">Current photo</div>' +
         '<div class="badge-cur">Existing</div>'
       : '<div class="thumb"><div class="ph"><i class="fa-solid fa-image" style="font-size:32px;opacity:.5"></i></div></div>' +
