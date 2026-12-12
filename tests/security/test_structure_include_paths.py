@@ -59,6 +59,12 @@ DYNAMIC_ALLOWLIST = {
     # probe (engine unavailable → MySQL fallback), never silently.
     "admin/backend/services/MemberSearchService.php": 1,
     "admin/backend/services/TestMemberSeed.php": 1,
+    # 2026-12-11: shared avatar helper resolves the media service by a
+    # fixed literal `__DIR__ . '/../backend/services/MemberPhotoMediaService.php'`
+    # (same dirname-anchored pattern as GuardianMatchService), guarded by
+    # is_file() and never request-supplied. A folder move fails loudly at
+    # the probe (tgPhotoUrl falls back to local paths), never silently.
+    "admin/components/tg_avatar.php": 1,
     "admin/components/notification_center.php": 1,
     "admin/dashboard.php": 2,
     "admin/dashboards/sections/app_release_section.php": 1,
