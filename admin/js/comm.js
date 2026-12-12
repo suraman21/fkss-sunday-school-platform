@@ -734,7 +734,7 @@
             });
             usersEl.innerHTML = (cmpTargets.users || []).map(function (u) {
                 return '<label class="nc-pickrow"><input type="checkbox" value="' + esc(u.id) + '">' +
-                    '<span><span class="nc-pick-name">' + esc(u.label) + '</span></span></label>';
+                    '<span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(u.label,null,24):'')+'<span class="nc-pick-name">' + esc(u.label) + '</span></span></label>';
             }).join('') || '<div class="nc-empty">Nobody to announce to.</div>';
         }).catch(function () {
             errorState(usersEl, 'Could not load recipients.', function () { cmpTargets = null; primeComposer(sheet); });

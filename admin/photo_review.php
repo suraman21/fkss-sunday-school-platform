@@ -26,6 +26,7 @@ $title = 'Photo Review';
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= htmlspecialchars($title, ENT_QUOTES, 'UTF-8') ?> — <?= htmlspecialchars($schoolName, ENT_QUOTES, 'UTF-8') ?></title>
+<meta name="csrf-token" content="<?= htmlspecialchars((string)(generateCsrfToken() ?? ''), ENT_QUOTES, 'UTF-8') ?>">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" integrity="sha384-/o6I2CkkWC//PSjvWC/eYN7l3xM3tJm8ZzVkCOfp//W05QcE3mlGskpoHB6XqI+B" crossorigin="anonymous">
 <style>
 * { box-sizing: border-box; }
@@ -130,6 +131,7 @@ body {
   <div id="list">Loading…</div>
 </div>
 
+<script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
 <script>
 async function load() {
   try {
@@ -161,18 +163,18 @@ function render(items) {
     return;
   }
   root.innerHTML = items.map(it => {
-    const newThumb = '<div class="thumb new"><img src="'+esc(it.path)+'?r='+it.id+'" alt="" onerror="this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>Unavailable</div>\'"></div>' +
+    const newThumb = '<div class="thumb new"><img src="'+esc(it.path)+'?r='+it.id+'" data-fb="'+esc(it.path_original||'')+'" alt="" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute(\'src\')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>Unavailable</div>\';}"></div>' +
       '<div class="thumb-label">New candidate</div>' +
       '<div class="badge-new"><i class="fa-solid fa-user"></i> '+esc(it.operator_name)+' · '+humanBytes(it.byte_size)+'</div>';
     const curThumb = it.has_current
-      ? '<div class="thumb"><img src="'+esc(it.current_path)+'?r=c'+it.id+'" alt="" onerror="this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>None</div>\'"></div>' +
+      ? '<div class="thumb"><img src="'+esc(it.current_path)+'?r=c'+it.id+'" data-fb="'+esc(it.current_original||'')+'" alt="" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute(\'src\')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.style.display=\'none\';this.parentElement.innerHTML=\'<div class=ph>None</div>\';}"></div>' +
         '<div class="thumb-label">Current photo</div>' +
         '<div class="badge-cur">Existing</div>'
       : '<div class="thumb"><div class="ph"><i class="fa-solid fa-image" style="font-size:32px;opacity:.5"></i></div></div>' +
         '<div class="thumb-label">Current</div>' +
         '<div class="badge-cur">No photo yet</div>';
     return '<div class="card" data-id="'+it.id+'">' +
-      '<div><h3>'+esc(it.member_name)+' '+esc(it.father_name||'')+'</h3>' +
+      '<div><h3 style="display:flex;align-items:center;gap:.55rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(((it.member_name||'')+' '+(it.father_name||'')).trim(),it.path,36):'')+'<span style="min-width:0">'+esc(it.member_name)+' '+esc(it.father_name||'')+'</span></h3>' +
         '<div class="meta"><span class="code-badge">'+esc(it.member_code||'—')+'</span>'+(it.field==='guardian_photo'?'Guardian photo':'Student photo')+'</div>' +
         '<div class="sub">New shot: '+esc(it.taken_at||'unknown')+'</div></div>' +
       '<div>'+curThumb+'</div>' +
@@ -188,7 +190,7 @@ async function decide(id, decision, btn) {
   try {
     const r = await fetch('/admin/api_photo_candidates.php?action=decide',{
       method:'POST', credentials:'same-origin',
-      headers:{'Content-Type':'application/json'},
+      headers:{'Content-Type':'application/json','X-CSRF-Token':(document.querySelector('meta[name="csrf-token"]')||{}).content||''},
       body: JSON.stringify({candidate_id:id, decision:decision}),
     });
     const j = await r.json();

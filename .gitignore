@@ -50,7 +50,16 @@ uploads/teachers/*
 !uploads/teachers/README.txt
 
 # --- Generated QR codes (member card images) ---
-admin/id_cards/assets/qr/
+# Keep the directory and its .htaccess tracked so fresh clones/pulls always
+# provision admin/id_cards/assets/qr/ while generated PNGs stay untracked.
+admin/id_cards/assets/qr/*
+!admin/id_cards/assets/qr/.htaccess
+
+# --- Uploaded branding assets (logo, seal, signatures, ID card background) ---
+# Uploaded via Super Admin > Branding & Assets into admin/uploads/branding/
+# so custom uploads never overwrite git-tracked packaged defaults or block git pull.
+admin/uploads/branding/*
+!admin/uploads/branding/.htaccess
 # NOTE: the phpqrcode library's own frame cache
 # (admin/id_cards/libs/phpqrcode/cache/) is intentionally left tracked —
 # it is regenerable but harmless, and untracking it just adds noise.
@@ -80,6 +89,9 @@ uploads/mezmur_zemarians/*
 
 # --- Patch files / scratch ---
 *.patch
+# Except handoff patches, which are deliberate deliverables
+# (see docs/handoff/README.md) and must survive a fresh clone.
+!docs/handoff/**/*.patch
 
 # Disposable large-APK browser fixtures and generated evidence
 /.cache/

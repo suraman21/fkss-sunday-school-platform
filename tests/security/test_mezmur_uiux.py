@@ -166,10 +166,10 @@ class MezmurUiUxTests(unittest.TestCase):
             self.assertIn(action, self.api)
 
     def test_section_switch_contract(self):
-        for section in ["overview", "library", "catalog", "attendance", "analytics", "takers"]:
+        for section in ["overview", "library", "catalog", "attendance", "analytics", "takers", "roster"]:
             self.assertIn('id="section-%s"' % section, self.shell)
-        # bottom nav mirrors sidebar (6 entries incl. overview + catalog)
-        self.assertEqual(self.shell.count("school-bottom-nav-btn"), 6)
+        # bottom nav mirrors sidebar (7 entries incl. overview + catalog + roster)
+        self.assertEqual(self.shell.count("school-bottom-nav-btn"), 7)
 
     def test_no_padleft_bug_in_js(self):
         self.assertNotIn(".padLeft(", self.js)
@@ -292,7 +292,11 @@ class MezmurUiUxTests(unittest.TestCase):
         self.assertEqual(bad, [], "unscoped P68 selectors found: %r" % bad)
 
     def test_player_module_is_isolated_and_loaded_first(self):
-        self.assertIn("$pageScripts = ['mezmur_player'];", self.shell)
+        # The player must stay its own module and be listed in $pageScripts.
+        # Other page scripts may join the list, so assert membership rather
+        # than the exact literal.
+        self.assertRegex(self.shell,
+                         r"\$pageScripts\s*=\s*\[[^\]]*'mezmur_player'")
         self.assertIn("$pageScript = 'mezmur';", self.shell)
         self.assertIn("$pageScripts = $pageScripts ?? [];", self.base)
         self.assertIn("/^[a-zA-Z0-9_-]+$/", self.base)

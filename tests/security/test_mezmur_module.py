@@ -85,13 +85,15 @@ class MezmurModuleTests(unittest.TestCase):
     def test_api_never_leaks_exception_internals(self):
         self.assertIn("catch (\\Throwable $e)", self.api)
         self.assertIn("error_log(", self.api)
-        # getMessage() appears exactly four times and never reaches the
+        # getMessage() appears exactly three times and never reaches the
         # client in raw form: two server-side error_log lines (the
         # catch-all and the unhandled-exception handler, which sends only
-        # a log token), plus the controlled DomainException 422 validator
-        # message and the DomainException 409 packet lock/save message
-        # thrown by our own services (never driver/diagnostic text).
-        self.assertEqual(self.api.count("$e->getMessage()"), 4)
+        # a log token) plus the controlled assignment inside
+        # mezmur_domain_error() (whose DomainException sentences are the
+        # ones our own services chose — never driver/diagnostic text).
+        # The file-end DomainException catch routes through that helper
+        # instead of echoing getMessage() itself.
+        self.assertEqual(self.api.count("$e->getMessage()"), 3)
         self.assertIn("error_log('[mezmur] ' . $e->getMessage()", self.api)
         self.assertIn("error_log('[mezmur-unhandled #' . $token . '] ' . get_class($e) . ': '", self.api)
         # the unhandled handler must answer 200 with a token, no internals

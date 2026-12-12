@@ -149,6 +149,11 @@ Map<String, Object>? sheetTarget(Map<String, dynamic> n) {
   return {
     'department': dept,
     'classId': classId,
+    // sql/109: `class_id` only exists on class-packet payloads. `false`
+    // means the payload predates the class axis (resolve by NAME);
+    // `true` means the id is authoritative — including 0, the Unassigned
+    // bucket, which an `id > 0` test could never tell apart from absent.
+    'hasClassId': rawClass != null,
     'section': (target['section'] ?? '').toString(),
     'date': validDate,
   };

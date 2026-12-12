@@ -87,7 +87,7 @@ class DefaultAbsentSheetContracts(unittest.TestCase):
         # draft IS the whole roster — the partial-row filter is gone
         # (server drafts merge-upsert; submits still replace).
         for src, save in ((self.edu, "saveAttendanceLocal"),
-                          (self.mez, "saveMezmurLocal")):
+                          (self.mez, "saveMezmurClassLocal")):
             self.assertNotIn("'${r['status'] ?? ''}'.isNotEmpty", src)
             # Attendance now returns durable-save success to its transition
             # guard; Mezmur still returns void. Both persist the full roster.
@@ -102,7 +102,12 @@ class DefaultAbsentSheetContracts(unittest.TestCase):
         # The server keeps the complete-sheet requirement on submit;
         # the client satisfies it by construction.
         self.assertIn("return _students\n        .map((s) =>", self.edu)
-        self.assertIn("return _members\n        .map((m) =>", self.mez)
+        # Mezmur maps the roster minus outside_roster rows (BUG-7):
+        # historical rows are never part of a save/submit payload, while
+        # every ACTIVE roster member still gets an explicit status.
+        self.assertIn("return _members", self.mez)
+        self.assertIn(".where((m) => m['outside_roster'] != true)", self.mez)
+        self.assertIn(".map((m) => <String, dynamic>{", self.mez)
 
     def test_qr_scan_marks_present_and_duplicates_only_when_attended(self):
         # Only an existing present/late mark is a duplicate; an

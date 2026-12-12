@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Section Roster — UI preview</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+Ethiopic:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<style>
+:root{
+    --school-font-body:        'Inter', system-ui, -apple-system, sans-serif;
+    --school-font-amharic:     'Noto Serif Ethiopic', serif;
+
+    /* Brand */
+    --school-primary:          #600000;
+    --school-primary-light:    #8B2030;
+    --school-primary-dark:     #400000;
+    --school-accent:           #F0C000;
+    --school-accent-2:         #E0B020;
+
+    /* Sidebar */
+    --school-sidebar-top:      #020617;
+    --school-sidebar-bottom:   #0f172a;
+
+    /* Surfaces */
+    --school-bg:               #0a0f1a;
+    --school-bg-alt:           #1e293b;
+    --school-surface:          rgba(255, 255, 255, 0.03);
+    --school-surface-hover:    rgba(255, 255, 255, 0.06);
+    --school-border:           rgba(255, 255, 255, 0.06);
+    --school-border-hover:     rgba(255, 255, 255, 0.12);
+
+    /* Text */
+    --school-text:             #e2e8f0;
+    --school-text-dim:         #64748b;
+    --school-text-muted:       #94a3b8;
+    --school-text-bright:      #f8fafc;
+
+    /* Semantic */
+    --school-success:          #22c55e;
+    --school-success-bg:       rgba(34, 197, 94, 0.12);
+    --school-warning:          #f59e0b;
+    --school-warning-bg:       rgba(245, 158, 11, 0.12);
+    --school-danger:           #ef4444;
+    --school-danger-bg:        rgba(239, 68, 68, 0.12);
+    --school-info:             #3b82f6;
+    --school-info-bg:          rgba(59, 130, 246, 0.12);
+
+    /* Alpha channels */
+    --school-primary-a10:      rgba(96, 0, 0, 0.10);
+    --school-primary-a20:      rgba(96, 0, 0, 0.20);
+    --school-accent-a10:       rgba(240, 192, 0, 0.10);
+    --school-accent-a20:       rgba(240, 192, 0, 0.20);
+    --school-accent-a30:       rgba(240, 192, 0, 0.30);
+    --school-accent2-a10:      rgba(224, 176, 32, 0.10);
+
+    /* Shape */
+    --school-btn-radius:       10px;
+    --school-card-radius:      16px;
+    --school-input-radius:     10px;
+    --school-badge-radius:     999px;
+    --school-sidebar-width:    260px;
+
+    /* Shadows */
+    --school-shadow-sm:        0 1px 3px rgba(0,0,0,0.3);
+    --school-shadow-md:        0 4px 12px rgba(0,0,0,0.3);
+    --school-shadow-lg:        0 8px 24px rgba(0,0,0,0.4);
+
+    /* Nav active */
+    --school-nav-active-bg:    rgba(240, 192, 0, 0.12);
+    --school-nav-active-text:  #F0C000;
+    --school-nav-hover-bg:     rgba(255, 255, 255, 0.06);
+
+    /* Toggle icon */
+    --school-toggle-icon:      "🌙";
+
+    /* Legacy compat */
+    --ac: var(--school-accent);
+    --ac2: var(--school-accent-2);}
+/* ══════════════════════════════════════════════════════════
+   SECTION ROSTER (Mezmur) — assign / promote / unassign
+   Board of section lanes + a dense selection table.
+   Mobile-first: the board wraps to a 2-col grid, the table
+   drops the phone column, and the action bar goes full width.
+   ══════════════════════════════════════════════════════════ */
+.mz-sec-board {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: .6rem;
+    margin: 0 0 1rem;
+}
+.mz-sec-lane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    padding: .7rem .85rem .85rem;
+    border: 1px solid var(--school-border, rgba(255,255,255,.08));
+    border-radius: 12px;
+    background: var(--school-bg-alt, #1e293b);
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.mz-sec-lane:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.mz-sec-lane:focus-visible { outline: 2px solid var(--school-primary, #600000); outline-offset: 2px; }
+.mz-sec-lane.is-active { border-color: var(--school-primary, #600000); box-shadow: 0 0 0 1px var(--school-primary, #600000) inset; }
+.mz-sec-lane.is-unassigned { border-style: dashed; }
+.mz-sec-lane-name { font-weight: 700; font-size: .95rem; line-height: 1.25; }
+.mz-sec-lane-meta { font-size: .72rem; color: var(--school-text-dim, #64748b); min-height: 1em; }
+.mz-sec-lane-count { font-size: 1.35rem; font-weight: 800; line-height: 1.1; margin-top: .1rem; }
+.mz-sec-lane-bar {
+    position: absolute; left: 0; bottom: 0; height: 3px;
+    background: var(--school-primary, #600000); opacity: .55; border-radius: 0 3px 3px 0;
+    transition: width .3s;
+}
+
+.mz-roster-card { padding: 0; overflow: visible; }
+.mz-roster-toolbar {
+    display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+    padding: .75rem .9rem; border-bottom: 1px solid var(--school-border, rgba(255,255,255,.08));
+}
+.mz-roster-search {
+    position: relative; flex: 1 1 260px; display: flex; align-items: center;
+}
+.mz-roster-search > i {
+    position: absolute; left: .7rem; font-size: .8rem; color: var(--school-text-muted, #94a3b8); pointer-events: none;
+}
+.mz-roster-search input {
+    width: 100%; padding: .55rem .55rem .55rem 2rem;
+    border: 1px solid var(--school-border, rgba(255,255,255,.08)); border-radius: 10px;
+    font-size: .85rem; background: var(--school-bg-alt, #1e293b); color: inherit;
+}
+.mz-roster-search input:focus { outline: none; border-color: var(--school-primary, #600000); box-shadow: 0 0 0 3px var(--school-primary-a20, rgba(96,0,0,.20)); }
+.mz-roster-clear {
+    position: absolute; right: .4rem; border: 0; background: transparent;
+    color: var(--school-text-muted, #94a3b8); cursor: pointer; padding: .3rem; line-height: 1;
+}
+.mz-roster-check {
+    display: flex; align-items: center; gap: .4rem; font-size: .8rem;
+    white-space: nowrap; cursor: pointer; user-select: none;
+}
+.mz-roster-pp { max-width: 120px; font-size: .8rem; }
+
+.mz-roster-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+    flex-wrap: wrap; padding: .6rem .9rem;
+    background: var(--school-primary-a10, rgba(96,0,0,.10));
+    border-bottom: 1px solid var(--school-border, rgba(255,255,255,.08));
+    position: sticky; top: 0; z-index: 4;
+}
+.mz-roster-bar-count { font-size: .82rem; }
+.mz-roster-bar-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.mz-roster-bar-actions .school-input { min-width: 150px; font-size: .82rem; padding: .4rem .5rem; }
+
+.mz-roster-list { max-height: 62vh; overflow-y: auto; }
+.mz-roster-table { width: 100%; }
+.mz-roster-table tbody tr { cursor: pointer; }
+.mz-roster-table tbody tr.is-selected { background: var(--school-primary-a10, rgba(96,0,0,.10)); }
+.mz-roster-table tbody tr:hover { background: var(--school-surface-hover, rgba(255,255,255,.06)); }
+.mz-roster-cb { width: 34px; }
+.mz-roster-cb input { cursor: pointer; }
+.mz-roster-name .amharic { font-weight: 600; }
+.mz-roster-sub { font-size: .72rem; color: var(--school-text-dim, #64748b); }
+.mz-roster-phone { font-size: .78rem; color: var(--school-text-dim, #64748b); white-space: nowrap; }
+.mz-badge-un {
+    display: inline-block; padding: .12rem .45rem; border-radius: 999px;
+    font-size: .7rem; font-weight: 600;
+    background: rgba(148, 163, 184, .18); color: var(--school-text-muted, #94a3b8);
+    border: 1px dashed rgba(148, 163, 184, .6);
+}
+.mz-roster-empty {
+    display: flex; flex-direction: column; align-items: center; gap: .5rem;
+    padding: 2.5rem 1rem; color: var(--school-text-dim, #64748b); font-size: .85rem; text-align: center;
+}
+.mz-roster-empty > i { font-size: 1.6rem; opacity: .5; }
+.mz-roster-pager {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: .6rem; padding: .6rem .9rem; border-top: 1px solid var(--school-border, rgba(255,255,255,.08));
+}
+.mz-pager-info { font-size: .78rem; color: var(--school-text-dim, #64748b); }
+.mz-pager-btns { display: flex; gap: .35rem; }
+.mz-hist-when { white-space: nowrap; font-size: .78rem; color: var(--school-text-dim, #64748b); }
+
+@media (max-width: 720px) {
+    .mz-sec-board { grid-template-columns: repeat(2, 1fr); gap: .45rem; }
+    .mz-sec-lane { padding: .55rem .6rem .7rem; }
+    .mz-sec-lane-name { font-size: .82rem; }
+    .mz-sec-lane-count { font-size: 1.1rem; }
+    .mz-roster-toolbar { padding: .6rem .65rem; }
+    .mz-roster-phone { display: none; }
+    .mz-roster-bar { position: fixed; left: 0; right: 0; bottom: var(--nav-h, 64px); z-index: 40;
+        border-radius: 12px 12px 0 0; box-shadow: 0 -4px 18px rgba(0,0,0,.28); }
+    .mz-roster-bar-actions { width: 100%; }
+    .mz-roster-bar-actions .school-input { flex: 1 1 100%; }
+    .mz-roster-bar-actions .btn-primary,
+    .mz-roster-bar-actions .btn-secondary { flex: 1 1 auto; }
+    .mz-roster-list { max-height: none; }
+}
+
+/* The Mezmur bottom nav now carries 8 slots (7 tabs + profile). Tighten
+   only on this page so labels never wrap or clip on a 360px screen. */
+@media (max-width: 420px) {
+    body.page-mezmur .school-bottom-nav-inner { justify-content: space-between; }
+    body.page-mezmur .school-bottom-nav-btn,
+    body.page-mezmur .school-bottom-account-link {
+        padding: .3rem .2rem;
+        font-size: .5rem;
+        letter-spacing: -.01em;
+        min-width: 0;
+    }
+    body.page-mezmur .school-bottom-nav-btn i,
+    body.page-mezmur .school-bottom-account-link i { font-size: .9rem; }
+    body.page-mezmur .school-bottom-nav-btn span,
+    body.page-mezmur .school-bottom-account-link span {
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+}
+
+body{margin:0;background:var(--school-bg);color:var(--school-text);
+  font-family:var(--school-font-body);font-size:14px;-webkit-font-smoothing:antialiased}
+.amharic{font-family:var(--school-font-amharic)}
+.wrap{max-width:1080px;margin:0 auto;padding:18px 16px 90px}
+.top{display:flex;gap:.6rem;align-items:center;margin-bottom:14px;flex-wrap:wrap}
+.top h1{font-size:1.05rem;margin:0;font-weight:700}
+.demo-note{font-size:.72rem;color:var(--school-text-muted);background:var(--school-bg-alt);
+  border:1px solid var(--school-border);padding:.45rem .7rem;border-radius:8px;margin-bottom:14px;line-height:1.5}
+.school-section{display:block}
+.page-head{display:flex;justify-content:space-between;gap:1rem;align-items:flex-start;
+  margin-bottom:1rem;flex-wrap:wrap}
+.page-head h2{margin:0 0 .2rem;font-size:1.15rem;font-weight:700}
+.page-head-sub{font-size:.78rem;color:var(--school-text-muted)}
+.page-head-actions{display:flex;gap:.4rem;flex-wrap:wrap}
+.btn-secondary,.btn-primary{border-radius:9px;padding:.5rem .8rem;font-size:.8rem;
+  font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:.4rem;
+  border:1px solid var(--school-border);font-family:inherit}
+.btn-secondary{background:var(--school-bg-alt);color:var(--school-text)}
+.btn-secondary:hover{background:var(--school-surface-hover)}
+.btn-primary{background:var(--school-primary);color:#fff;border-color:transparent}
+.btn-primary:hover{background:var(--school-primary-light)}
+.btn-sm{padding:.35rem .6rem;font-size:.74rem}
+.btn-secondary:disabled{opacity:.45;cursor:not-allowed}
+.school-card{background:var(--school-bg-alt);border:1px solid var(--school-border);border-radius:14px}
+.school-input{background:var(--school-bg);border:1px solid var(--school-border);
+  color:var(--school-text);border-radius:9px;padding:.5rem .6rem;font-family:inherit;font-size:.82rem}
+.school-table{width:100%;border-collapse:collapse;font-size:.84rem}
+.school-table th{text-align:left;font-size:.68rem;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--school-text-dim);padding:.6rem .75rem;border-bottom:1px solid var(--school-border)}
+.school-table td{padding:.55rem .75rem;border-bottom:1px solid var(--school-border)}
+.section-badge{display:inline-flex;align-items:center;gap:.35rem;padding:.15rem .5rem;
+  border-radius:999px;font-size:.72rem;font-weight:600;background:var(--school-surface)}
+.section-badge-dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+.section-badge-a{color:#f59e0b;background:rgba(245,158,11,.14)}
+.section-badge-b{color:#38bdf8;background:rgba(56,189,248,.14)}
+.section-badge-c{color:#34d399;background:rgba(52,211,153,.14)}
+.section-badge-other{color:var(--school-text-dim)}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style></head>
+<body class="page-mezmur">
+<div class="wrap">
+  <div class="top">
+    <h1><i class="fa-solid fa-users-gear"></i> Section Roster <span style="font-size:.7rem;color:var(--school-text-dim);font-weight:500">— interactive preview</span></h1>
+  </div>
+  <div class="demo-note">
+    <b>This is a working mockup of the new panel</b>, not the real app (this sandbox has no PHP/MySQL).
+    Everything below is clickable: pick a section lane, search, select members, then Move or Unassign. Moving re-issues the code letter, and each member keeps a <b>per-section attendance history</b> — click <i>history</i> on any row.
+    The markup, CSS and interaction model match what was added to
+    <code>mezmur_dept.php</code> / <code>mezmur.js</code> / <code>components.css</code>.
+  </div>
+
+  <section class="school-section active">
+    <div class="page-head">
+      <div>
+        <h2><i class="fa-solid fa-users-gear"></i> Section Roster</h2>
+        <div class="page-head-sub">Pick members, then move them to another section — or unassign them. Changes are audited.</div>
+      </div>
+      <div class="page-head-actions">
+        <button class="btn-secondary" type="button" onclick="fake('Refresh')"><i class="fa-solid fa-sync"></i> Refresh</button>
+        <button class="btn-secondary" type="button" onclick="history()"><i class="fa-solid fa-clock-rotate-left"></i> History</button>
+      </div>
+    </div>
+
+    <div id="mzSecBoard" class="mz-sec-board" role="group" aria-label="Sections"></div>
+
+    <div class="school-card mz-roster-card">
+      <div class="mz-roster-toolbar">
+        <div class="mz-roster-search">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input id="mzRosterQ" type="search" autocomplete="off"
+                 placeholder="Search name, father's name or member code…" aria-label="Search members"
+                 oninput="searchInput()">
+          <button type="button" class="mz-roster-clear" id="mzRosterClear" onclick="clearSearch()"
+                  aria-label="Clear search" style="display:none;"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <label class="mz-roster-check">
+          <input type="checkbox" id="mzRosterAll" onchange="toggleAll(this.checked)">
+          <span>Select all <b id="mzRosterCount">0</b></span>
+        </label>
+        <select id="mzRosterPerPage" class="school-input mz-roster-pp" aria-label="Rows per page" onchange="fake('Per page '+this.value)">
+          <option value="50">50 / page</option><option value="100">100 / page</option><option value="200">200 / page</option>
+        </select>
+      </div>
+
+      <div id="mzRosterBar" class="mz-roster-bar" hidden>
+        <div class="mz-roster-bar-count"><b id="mzRosterSelCount">0</b> selected</div>
+        <div class="mz-roster-bar-actions">
+          <label class="visually-hidden" for="mzRosterTarget">Move to</label>
+          <select id="mzRosterTarget" class="school-input"></select>
+          <button class="btn-primary" type="button" onclick="move()"><i class="fa-solid fa-arrow-right-arrow-left"></i> Move</button>
+          <button class="btn-secondary" type="button" onclick="unassign()"><i class="fa-solid fa-user-slash"></i> Unassign</button>
+          <button class="btn-secondary" type="button" onclick="clearSel()"><i class="fa-solid fa-xmark"></i> Clear</button>
+        </div>
+      </div>
+
+      <div id="mzRosterList" class="table-shell mz-roster-list" aria-live="polite"></div>
+      <div id="mzRosterPager" class="mz-roster-pager"></div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" style="position:fixed;left:50%;transform:translateX(-50%);bottom:24px;
+  background:#0f172a;color:#e2e8f0;border:1px solid rgba(255,255,255,.14);padding:.6rem 1rem;
+  border-radius:10px;font-size:.82rem;opacity:0;transition:opacity .2s;pointer-events:none;z-index:999"></div>
+
+<script>
+// ── demo data: 3 sections + unassigned + one free-text drift bucket ──
+var SEC = [
+  {section:'ህጻናት',    en:'Children',     ages:'7–13',  letter:'A', members:0, canonical:true},
+  {section:'ማዕከላዊያን', en:'Intermediate', ages:'14–17', letter:'B', members:0, canonical:true},
+  {section:'ወጣቶች',    en:'Youth',        ages:'18+',   letter:'C', members:0, canonical:true},
+  {section:'—',        en:'Unassigned',   ages:'',      letter:'',  members:0, canonical:false}
+];
+var NAMES = ['ሰላም ተስፋዬ','ዳዊት መኮንን','ሩት አበበ','ሚካኤል ገብሬ','ሐና ተክሉ','ዮሴፍ በቀለ',
+  'ማርታ አለሙ','ጴጥሮስ ወርቁ','ሉሲያ ሰይፉ','ናትናኤል ሙሉ','ሳራ ደምሴ','ኤልያስ ጎሳ','ትዕግስት ካሳ',
+  'በንያም ሽፈራው','ሰናይት ፀጋዬ','ሕይወት አየለ','ተመስገን ማሞ','ጽዮን አሰፋ','ሰሎሞን ታደሰ','አማኑኤል ራስ'];
+var MEMBERS = [];
+(function(){
+  var id=1;
+  SEC.forEach(function(s, si){
+    var n = si===0?9: si===1?7: si===2?5: 6;
+    for (var k=0;k<n;k++){
+      var nm = NAMES[(si*4+k) % NAMES.length];
+      var LT = {'ህጻናት':'A','ማዕከላዊያን':'B','ወጣቶች':'C','—':'A'}[s.section] || 'A';
+      MEMBERS.push({id:id++, name:nm, code:LT+'-'+(10000+id*137), section:s.section,
+        age: si===0?(7+k): si===1?(14+k): si===2?(18+k): (9+k),
+        gender: k%3===0?'female':'male', phone:'09'+(10000000+id*7919)});
+    }
+  });
+  // one deliberately broken free-text section, to show the drift bucket
+  MEMBERS.push({id:id++,name:'ሚሊዮን ዘሪሁን',code:'A-11880',section:'Grade 5',age:12,gender:'male',phone:'0911223344'});
+  tally();
+})();
+
+function tally(){
+  SEC.forEach(function(s){ s.members = MEMBERS.filter(function(m){
+    return s.section==='—' ? (m.section==='—'||!m.section) : m.section===s.section; }).length; });
+}
+var state={section:'', q:'', sel:{}, page:1, perPage:8};
+
+// change 3: each member carries section periods [start, end) — a move
+// closes the open one and opens a new one, so historical attendance is
+// attributed to the section the member was in ON THAT DATE.
+function pad(n){return String(n).padStart(2,'0');}
+function iso(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
+(function(){ var today=iso(new Date());
+  MEMBERS.forEach(function(m){ m.periods=[{section:m.section,from:'2026-01-05',to:null}]; }); })();
+function periodClose(m,next){
+  m.periods.forEach(function(p){ if(p.to===null){ p.to=iso(new Date()); } });
+  if(next && next!=='—'){ m.periods.push({section:next,from:iso(new Date()),to:null}); }
+}
+function historyFor(m){
+  // attribute the demo marks we invent per period, deterministically
+  return m.periods.map(function(p,i){
+    var marks=3+i*2, att=Math.max(1,marks-(i%3));
+    return {section:p.section, from:p.from, to:p.to, current:p.to===null,
+            marks:marks, attended:att, rate:Math.round(att*100/marks*10)/10};
+  });
+}
+
+function rosterIsUnassigned(s){ return !s || s==='—'; }
+
+function board(){
+  var total = MEMBERS.length;
+  var el=document.getElementById('mzSecBoard');
+  el.innerHTML = SEC.map(function(s){
+    var un = rosterIsUnassigned(s.section);
+    var active = un ? rosterIsUnassigned(state.section) : s.section===state.section;
+    var pct = total? Math.round(s.members*100/total):0;
+    var meta = un? 'No section' : (s.letter+' · '+s.ages);
+    return '<button type="button" class="mz-sec-lane'+(active?' is-active':'')+(un?' is-unassigned':'')+'"'
+      +' onclick="pick('+JSON.stringify(s.section).replace(/"/g,'&quot;')+')"'
+      +' aria-pressed="'+(active?'true':'false')+'">'
+      +'<span class="mz-sec-lane-name amharic">'+esc(un?'Unassigned':s.section)+'</span>'
+      +'<span class="mz-sec-lane-meta">'+esc(meta)+'</span>'
+      +'<span class="mz-sec-lane-count">'+s.members+'</span>'
+      +'<span class="mz-sec-lane-bar" style="width:'+pct+'%"></span></button>';
+  }).join('');
+  var tgt=document.getElementById('mzRosterTarget');
+  tgt.innerHTML = SEC.filter(function(s){return s.canonical;})
+    .map(function(s){return '<option value="'+esc(s.section)+'">'+esc(s.section)+' ('+esc(s.ages)+')</option>';}).join('');
+}
+
+function badge(sec){
+  if(rosterIsUnassigned(sec)) return '<span class="mz-badge-un">Unassigned</span>';
+  if(sec.indexOf('ህጻናት')>=0) return '<span class="section-badge section-badge-a"><span class="section-badge-dot"></span>ህጻናት (A) 7–13</span>';
+  if(sec.indexOf('ማዕከላዊ')>=0) return '<span class="section-badge section-badge-b"><span class="section-badge-dot"></span>ማዕከላዊያን (B) 14–17</span>';
+  if(sec.indexOf('ወጣት')>=0||sec.indexOf('ወጣቶች')>=0) return '<span class="section-badge section-badge-c"><span class="section-badge-dot"></span>ወጣቶች (C) 18+</span>';
+  return '<span class="section-badge section-badge-other">'+esc(sec)+'</span>';
+}
+
+function list(){
+  var rows = MEMBERS.filter(function(m){
+    if(!rosterIsUnassigned(state.section) && m.section!==state.section) return false;
+    if(rosterIsUnassigned(state.section) && !rosterIsUnassigned(m.section)) return false;
+    if(state.q){
+      var q=state.q.toLowerCase();
+      return (m.name.toLowerCase().indexOf(q)>=0)||(m.code.toLowerCase().indexOf(q)>=0);
+    }
+    return true;
+  });
+  window._view = rows;
+  var el=document.getElementById('mzRosterList');
+  if(!rows.length){
+    el.innerHTML='<div class="mz-roster-empty"><i class="fa-solid fa-user-check"></i><div>'
+      +(state.q? 'No member matches “'+esc(state.q)+'” here.' : 'This section is empty.')+'</div></div>';
+    document.getElementById('mzRosterPager').innerHTML='';
+    return;
+  }
+  var pageRows = rows.slice((state.page-1)*state.perPage, state.page*state.perPage);
+  el.innerHTML='<table class="school-table mz-roster-table"><thead><tr>'
+    +'<th style="width:34px"></th><th>Member</th><th>Section</th><th>Phone</th></tr></thead><tbody>'
+    + pageRows.map(function(m){
+        var meta=[]; if(m.code)meta.push(m.code); if(m.age!=null)meta.push(m.age+' yrs');
+        if(m.gender)meta.push(m.gender==='female'?'F':'M');
+        var on=!!state.sel[m.id];
+        return '<tr class="'+(on?'is-selected':'')+'" data-id="'+m.id+'" onclick="toggle('+m.id+',event)">'
+          +'<td class="mz-roster-cb"><input type="checkbox" tabindex="-1" '+(on?'checked':'')+'></td>'
+          +'<td class="mz-roster-name"><div class="amharic">'+esc(m.name)+'</div>'
+          +'<div class="mz-roster-sub">'+esc(meta.join(' · '))
+          +' · <button type="button" class="mz-linkish" onclick="event.stopPropagation();memberHistory('+m.id+')">history</button>'
+          +'</div></td>'
+          +'<td class="mz-roster-sec">'+badge(m.section)+'</td>'
+          +'<td class="mz-roster-phone">'+esc(m.phone)+'</td></tr>';
+      }).join('')+'</tbody></table>';
+  var pages=Math.max(1,Math.ceil(rows.length/state.perPage));
+  document.getElementById('mzRosterPager').innerHTML =
+    '<div class="mz-pager-info">Showing '+((state.page-1)*state.perPage+1)+'–'
+      +Math.min(state.page*state.perPage,rows.length)+' of '+rows.length+'</div>'
+    +'<div class="mz-pager-btns">'
+    +'<button class="btn-secondary btn-sm" '+(state.page<=1?'disabled':'')+' onclick="page('+(state.page-1)+')"><i class="fa-solid fa-chevron-left"></i> Prev</button>'
+    +'<button class="btn-secondary btn-sm" '+(state.page>=pages?'disabled':'')+' onclick="page('+(state.page+1)+')">Next <i class="fa-solid fa-chevron-right"></i></button></div>';
+  var all=document.getElementById('mzRosterAll');
+  all.checked = pageRows.length>0 && pageRows.every(function(m){return state.sel[m.id];});
+}
+
+function selCount(){ var n=0; for(var k in state.sel) if(state.sel[k])n++; return n; }
+function syncBar(){
+  var n=selCount();
+  document.getElementById('mzRosterBar').hidden = n===0;
+  document.getElementById('mzRosterSelCount').textContent=n;
+  document.getElementById('mzRosterCount').textContent=n;
+}
+function toggle(id,ev){ if(ev&&ev.target&&ev.target.tagName==='INPUT')ev.preventDefault();
+  if(state.sel[id])delete state.sel[id]; else state.sel[id]=true; list(); syncBar(); }
+function toggleAll(on){ (window._view||[]).forEach(function(m){ if(on)state.sel[m.id]=true; else delete state.sel[m.id]; });
+  list(); syncBar(); }
+function clearSel(){ state.sel={}; list(); syncBar(); }
+function pick(sec){ state.section = rosterIsUnassigned(sec)?'':sec; state.page=1; board(); list(); }
+function searchInput(){ var v=document.getElementById('mzRosterQ').value.trim();
+  state.q=v; document.getElementById('mzRosterClear').style.display=v?'':'none'; state.page=1; list(); }
+function clearSearch(){ document.getElementById('mzRosterQ').value=''; state.q='';
+  document.getElementById('mzRosterClear').style.display='none'; list(); }
+function page(p){ state.page=p; list(); }
+function move(){ var to=document.getElementById('mzRosterTarget').value;
+  var n=selCount(); if(!n)return;
+  var LETTER={'ህጻናት':'A','ማዕከላዊያን':'B','ወጣቶች':'C'};
+  var recoded=0;
+  MEMBERS.forEach(function(m){ if(!state.sel[m.id])return;
+    if(m.section!==to){ periodClose(m,to); }
+    m.section=to;
+    // change 2: a student's code letter follows the section
+    var tail=(m.code||'').split('-')[1]||'10000';
+    var want=LETTER[to];
+    if(want && m.code && m.code.charAt(0)!==want){ m.code=want+'-'+tail; recoded++; }
+  });
+  state.sel={}; tally(); board(); list(); syncBar();
+  toast(n+' member(s) moved to '+to+'.'+(recoded?' '+recoded+' code(s) re-issued.':'')); }
+function unassign(){ var n=selCount(); if(!n)return;
+  MEMBERS.forEach(function(m){ if(!state.sel[m.id])return;
+    periodClose(m,'—'); m.section='—'; });
+  state.sel={}; tally(); board(); list(); syncBar(); toast(n+' member(s) unassigned.'); }
+function history(){ toast('Move history opens a modal in the real app (audit rows).'); }
+function memberHistory(id){
+  var m=MEMBERS.filter(function(x){return x.id===id;})[0];
+  if(!m)return;
+  var by=historyFor(m);
+  var html='<div class="mz-hist-head"><div class="mz-hist-name amharic">'+esc(m.name)+'</div>'
+    +'<div class="mz-hist-sub">'+esc(m.code)+' · now: '+esc(m.section==='—'?'—':m.section)+'</div></div>'
+    +'<table class="school-table"><thead><tr><th>Section</th><th>Period</th><th>Attended</th><th>Rate</th></tr></thead><tbody>'
+    + by.map(function(r){
+        return '<tr><td>'+esc(r.section==='—'?'Unassigned':r.section)
+          +(r.current?' <span class="mz-badge-un" style="border-style:solid">current</span>':'')+'</td>'
+          +'<td class="mz-hist-when">'+esc(r.from+' → '+(r.to||'now'))+'</td>'
+          +'<td>'+r.attended+' / '+r.marks+'</td><td>'+r.rate+'%</td></tr>';
+      }).join('')+'</tbody></table>';
+  modal('Section history',html);
+}
+var _modal=null;
+function modal(title,body){
+  if(!_modal){
+    _modal=document.createElement('div');
+    _modal.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;'
+      +'align-items:center;justify-content:center;z-index:1000;padding:16px';
+    _modal.innerHTML='<div style="background:var(--school-bg-alt);border:1px solid var(--school-border);'
+      +'border-radius:14px;max-width:640px;width:100%;max-height:80vh;overflow:auto;padding:16px">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">'
+      +'<b style="font-size:.95rem"></b>'
+      +'<button type="button" style="background:none;border:0;color:inherit;cursor:pointer;font-size:1rem">'
+      +'<i class="fa-solid fa-xmark"></i></button></div><div class="mzb"></div></div>';
+    document.body.appendChild(_modal);
+    _modal.addEventListener('click',function(e){ if(e.target===_modal) _modal.style.display='none'; });
+    _modal.querySelector('button').addEventListener('click',function(){ _modal.style.display='none'; });
+  }
+  _modal.querySelector('b').textContent=title;
+  _modal.querySelector('.mzb').innerHTML=body;
+  _modal.style.display='flex';
+}
+function fake(w){ toast(w+' — request would go to api_mezmur.php'); }
+function toast(msg){ var t=document.getElementById('toast'); t.textContent=msg;
+  t.style.opacity=1; clearTimeout(window._tt); window._tt=setTimeout(function(){t.style.opacity=0;},2200); }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+  .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+pick('ህጻናት');
+</script>
+</body></html>

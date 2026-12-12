@@ -104,6 +104,7 @@ const EDU_SECTIONS=<?= json_encode(\App\Services\MemberCategory::sections(), JSO
 <script src="/admin/js/education_analytics_hub.js?v=20260927"></script>
 <script src="/admin/js/academic_intelligence.js?v=20261003"></script>
 <script src="/admin/js/academic_tracking.js?v=20261022t"></script>
+<script src="/admin/js/tg_avatar.js?v=20261022dc4"></script>
 <script src="/admin/js/danger_confirm.js?v=20261022dc4"></script>
 <script src="/admin/js/score_limit.js?v=20261022s"></script>
 <script src="/admin/js/list_pager.js?v=20261022p"></script>
@@ -341,7 +342,7 @@ main{padding:0!important;background:#fff!important;color:#1a0a0a!important}
     body.page-edu #classBody td:nth-child(2)::before { display: none; }
     body.page-edu #classBody td:nth-child(3)::before { content: 'Name (English)'; }
     body.page-edu #classBody td:nth-child(4)::before { content: 'Code'; }
-    body.page-edu #classBody td:nth-child(5)::before { content: 'Section / Age'; }
+    body.page-edu #classBody td:nth-child(5)::before { content: 'Age Group'; }
     body.page-edu #classBody td:nth-child(6)::before { content: 'Students'; }
     body.page-edu #classBody td:nth-child(7)::before { content: 'Status'; }
     /* Subjects (5 cols, PHP-rendered) */
@@ -616,7 +617,7 @@ renderSidebarUserCard($userName, 'Education Dept', $todayFormatted, $initials, '
 <!-- ═══ CLASSES ═══ -->
 <div id="sec-classes" class="sec">
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem"><div><h2 style="font-size:1.2rem;font-weight:700;color:#1e293b"><i class="fa-solid fa-school" style="color:#0ea5e9"></i> Classes</h2><p style="font-size:.75rem;color:#64748b" class="amharic">ክፍሎች አስተዳደር</p></div><button class="btn btn-p" onclick="openClassModal()"><i class="fa-solid fa-plus"></i> Add Class</button></div>
-<div class="crd"><div class="tw"><table class="dt"><thead><tr><th>Order</th><th>Name (Amharic)</th><th>Name (English)</th><th>Code</th><th>Section / Age</th><th>Students</th><th>Status</th><th>Actions</th></tr></thead><tbody id="classBody"></tbody></table></div></div>
+<div class="crd"><div class="tw"><table class="dt"><thead><tr><th>Order</th><th>Name (Amharic)</th><th>Name (English)</th><th>Code</th><th>Age Group</th><th>Students</th><th>Status</th><th>Actions</th></tr></thead><tbody id="classBody"></tbody></table></div></div>
 </div>
 
 <!-- ═══ SUBJECTS ═══ -->
@@ -1281,7 +1282,7 @@ renderProfileTabSection('sec-profile', 'sec');
 <div><label class="lbl">Full Name *</label><input id="teacherFullName" class="inp" required></div>
 <div><label class="lbl">Username *</label><input id="teacherUsername" class="inp" required></div>
 <div><label class="lbl">Email</label><input id="teacherEmail" type="email" class="inp"></div>
-<div><label class="lbl" id="teacherPasswordLabel">Password *</label><input id="teacherPassword" type="password" class="inp" minlength="12" maxlength="72" autocomplete="new-password">
+<div><label class="lbl" id="teacherPasswordLabel">Password *</label><input id="teacherPassword" type="password" class="inp" minlength="6" maxlength="72" autocomplete="new-password">
 <div id="teacherPasswordHint" style="font-size:.65rem;color:#94a3b8;margin-top:.25rem">They will sign in with this password.</div></div>
 </div>
 <div style="margin-top:1.15rem;padding-top:1rem;border-top:1px solid #f1f5f9">
@@ -1338,7 +1339,7 @@ renderProfileTabSection('sec-profile', 'sec');
 <?php /* P71: ONE select — section IS the age group (App\Services\MemberCategory).
          Value = the stored age_group code; the section name is derived
          server-side in api_education save_class. */ ?>
-<div style="grid-column:1/-1"><label class="lbl">Section / Age Group</label><select id="classAge" class="inp"><option value="">—</option><?php foreach (\App\Services\MemberCategory::sections() as $eduCode => $eduSec): ?><option value="<?= $eduCode ?>"><?= e($eduSec['am']) ?> · <?= e($eduSec['ages']) ?> (<?= e($eduSec['en']) ?>)</option><?php endforeach; ?></select></div>
+<div style="grid-column:1/-1"><label class="lbl">Age Group</label><select id="classAge" class="inp"><option value="">—</option><?php foreach (\App\Services\MemberCategory::sections() as $eduCode => $eduSec): ?><option value="<?= $eduCode ?>"><?= e($eduSec['am']) ?> · <?= e($eduSec['ages']) ?> (<?= e($eduSec['en']) ?>)</option><?php endforeach; ?></select></div>
 </div>
 <div style="margin-top:.75rem"><label class="lbl">Description</label><textarea id="classDesc" class="inp" rows="2"></textarea></div>
 <div style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem"><button class="btn btn-o" onclick="closeModal('classModal')">Cancel</button><button class="btn btn-p" onclick="saveClass()"><i class="fa-solid fa-save"></i> Save</button></div>
@@ -1886,7 +1887,7 @@ function renderTeachers(){
     });
     }
     document.getElementById('teacherBody').innerHTML=list.length?list.map(t=>`<tr style="${t.is_active==0?'opacity:.5':''}">
-        <td><div style="display:flex;align-items:center;gap:.5rem"><div style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#7c3aed,#6366f1);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:.7rem">${esc((t.full_name||'?')[0].toUpperCase())}</div><div><div style="font-weight:600;font-size:.8rem">${esc(t.full_name)}</div></div></div></td>
+        <td><div style="display:flex;align-items:center;gap:.5rem">${window.TgAvatar?TgAvatar.html(t.full_name,t.photo_url,36):''}<div style="min-width:0"><div style="font-weight:600;font-size:.8rem">${esc(t.full_name)}</div></div></div></td>
         <td style="font-size:.8rem">${esc(t.username)}</td><td style="font-size:.8rem">${esc(t.email||'—')}</td>
         <td>${t.member_code?`<span class="ch ch-i">${esc(t.member_code)}</span>`:'—'}</td>
         <td><span class="ch ch-p" style="cursor:pointer" onclick="viewTeacher(${t.id})" title="Click to view assignments">${t.assigned_classes||0} class${(t.assigned_classes||0)!=1?'es':''}, ${t.assigned_subjects||0} subj</span></td>
@@ -1972,7 +1973,7 @@ function resetTeacherForm(){
 }
 function setPasswordMode(isCreate){
     document.getElementById('teacherPasswordLabel').textContent=isCreate?'Password *':'Password';
-    document.getElementById('teacherPasswordHint').textContent=isCreate?'Use at least 12 characters.':'Leave blank to keep the current password; new passwords need at least 12 characters.';
+    document.getElementById('teacherPasswordHint').textContent=isCreate?'Use at least 6 characters.':'Leave blank to keep the current password; new passwords need at least 6 characters.';
     document.getElementById('teacherPassword').required=!!isCreate;
 }
 function pickTeacherMember(id,name,code){
@@ -2001,7 +2002,7 @@ function searchTeacherMembers(q){
                 const nm=((x.student_name||'')+' '+(x.father_name||'')).trim();
                 const safeNm=nm.replace(/['"\\]/g,'');
                 const safeCode=String(x.member_code||'').replace(/['"\\]/g,'');
-                return `<div class="t-hit" onclick="pickTeacherMember(${parseInt(x.id,10)},'${esc(safeNm)}','${esc(safeCode)}')"><strong>${esc(x.student_name||'')}</strong> <span style="color:#64748b">${esc(x.father_name||'')}</span> <span class="ch ch-i">${esc(x.member_code||'')}</span></div>`;
+                return `<div class="t-hit" onclick="pickTeacherMember(${parseInt(x.id,10)},'${esc(safeNm)}','${esc(safeCode)}')" style="display:flex;align-items:center;gap:.5rem">${window.TgAvatar?TgAvatar.html((x.student_name||'')+' '+(x.father_name||''),x.photo_url,28):''}<span style="min-width:0"><strong>${esc(x.student_name||'')}</strong> <span style="color:#64748b">${esc(x.father_name||'')}</span> <span class="ch ch-i">${esc(x.member_code||'')}</span></span></div>`;
             }).join('');
             box.style.display='block';
         }catch(e){box.style.display='none';}
@@ -2051,8 +2052,8 @@ async function saveTeacher(){
     const pw=document.getElementById('teacherPassword').value;
     if(!name){setFormAlert('teacherFormAlert','Please enter the teacher full name.','err');markField('teacherFullName',true);document.getElementById('teacherFullName').focus();return;}
     if(!user){setFormAlert('teacherFormAlert','Please choose a username for login.','err');markField('teacherUsername',true);document.getElementById('teacherUsername').focus();return;}
-    if(!currentTeacherId&&pw.length<12){setFormAlert('teacherFormAlert','Set a password of at least 12 characters so they can log in.','err');markField('teacherPassword',true);document.getElementById('teacherPassword').focus();return;}
-    if(currentTeacherId&&pw&&pw.length<12){setFormAlert('teacherFormAlert','New password must be at least 12 characters, or leave it blank to keep the current one.','err');markField('teacherPassword',true);document.getElementById('teacherPassword').focus();return;}
+    if(!currentTeacherId&&pw.length<6){setFormAlert('teacherFormAlert','Set a password of at least 6 characters so they can log in.','err');markField('teacherPassword',true);document.getElementById('teacherPassword').focus();return;}
+    if(currentTeacherId&&pw&&pw.length<6){setFormAlert('teacherFormAlert','New password must be at least 6 characters, or leave it blank to keep the current one.','err');markField('teacherPassword',true);document.getElementById('teacherPassword').focus();return;}
     if(email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){setFormAlert('teacherFormAlert','That email does not look right.','err');markField('teacherEmail',true);document.getElementById('teacherEmail').focus();return;}
     const incomplete=asgRows.some(r=>(r.class_id&&!r.subject_id)||(!r.class_id&&r.subject_id));
     if(incomplete){setFormAlert('teacherFormAlert','Each teaching row needs both a class and a subject. Finish the row or remove it.','err');return;}
@@ -2090,10 +2091,9 @@ async function saveTeacher(){
 async function viewTeacher(id){
     try{const d=await getAPI(`/admin/api_teachers.php?action=get_teacher&teacher_id=${id}`);
     if(d.status==='success'){const t=d.teacher,a=t.assignments||d.assignments||[];
-    const initials=esc((t.full_name||'?').split(' ').map(w=>w[0]||'').join('').toUpperCase().substring(0,2));
     document.getElementById('viewTeacherContent').innerHTML=`
         <div style="display:flex;gap:1.25rem;align-items:flex-start;margin-bottom:1.25rem;flex-wrap:wrap">
-            <div style="width:72px;height:72px;border-radius:16px;background:linear-gradient(135deg,#7c3aed,#6366f1);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:1.3rem;flex-shrink:0">${initials}</div>
+            <div style="flex-shrink:0">${window.TgAvatar?TgAvatar.html(t.full_name,t.photo_url,72):''}</div>
             <div style="flex:1;min-width:200px">
                 <h3 style="font-size:1.1rem;font-weight:700;color:#1e293b;margin:0 0 .2rem">${esc(t.full_name)}</h3>
                 <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.5rem">
@@ -2397,7 +2397,7 @@ function liveSearchEnroll(q) {
         try { const d=await getAPI(url);
         if(d.status==='success' && d.members.length) {
             res.innerHTML=d.members.map(m=>`<div style="padding:.5rem .75rem;cursor:pointer;border-bottom:1px solid #f1f5f9;font-size:.8rem;display:flex;justify-content:space-between;align-items:center" onmouseover="this.style.background='#faf5ff'" onmouseout="this.style.background=''" onclick="selectEnrollMember(${m.id},'${esc(m.student_name)} ${esc(m.father_name)}','${esc(m.member_code||'')}')">
-                <div><strong>${esc(m.student_name)}</strong> <span style="color:#64748b">${esc(m.father_name)}</span> ${mtBadge(m.member_type)} ${m.is_teacher?'<span class="ch ch-w" style="font-size:.45rem">Teacher</span>':''}</div>
+                <div style="display:flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html((m.student_name||'')+' '+(m.father_name||''),m.photo_url,28):''}<div style="min-width:0"><strong>${esc(m.student_name)}</strong> <span style="color:#64748b">${esc(m.father_name)}</span> ${mtBadge(m.member_type)} ${m.is_teacher?'<span class="ch ch-w" style="font-size:.45rem">Teacher</span>':''}</div></div>
                 <div style="display:flex;gap:.3rem;align-items:center"><span class="ch ch-i" style="font-size:.55rem">${esc(m.member_code||'')}</span><span style="color:${m.gender==='male'?'#2563eb':'#ec4899'};font-size:.7rem">${m.gender==='male'?'♂':'♀'}</span></div>
             </div>`).join('');
             res.style.display='block';
@@ -2471,7 +2471,7 @@ async function loadEnrolled() {
             ${yearNote}
             ${s.length?`<div class="tw"><table class="dt"><thead><tr><th>#</th><th>Student Name</th><th>Code</th><th>Type</th><th>Gender</th><th>Age</th><th>Enrolled</th><th style="text-align:center">Actions</th></tr></thead><tbody>${s.map((x,i)=>`<tr>
                 <td>${i+1}</td>
-                <td><div style="font-weight:600">${esc(x.student_name)}${x.baptismal_name?' <span style="font-size:.6rem;color:#94a3b8">('+esc(x.baptismal_name)+')</span>':''}</div><div style="font-size:.65rem;color:#64748b">${esc(x.father_name||'')} ${esc(x.grandfather_name||'')}</div><div style="margin-top:2px">${roleTags(x)}</div></td>
+                <td><div style="display:flex;align-items:center;gap:.55rem;min-width:0">${window.TgAvatar?TgAvatar.html((x.student_name||'')+' '+(x.father_name||''),x.photo_url,34):''}<div style="min-width:0"><div style="font-weight:600">${esc(x.student_name)}${x.baptismal_name?' <span style="font-size:.6rem;color:#94a3b8">('+esc(x.baptismal_name)+')</span>':''}</div><div style="font-size:.65rem;color:#64748b">${esc(x.father_name||'')} ${esc(x.grandfather_name||'')}</div><div style="margin-top:2px">${roleTags(x)}</div></div></div></td>
                 <td><span class="ch ch-i">${esc(x.member_code||'')}</span></td>
                 <td>${mtBadge(x.member_type)}</td>
                 <td>${x.gender==='male'?'<span style="color:#2563eb">♂</span>':'<span style="color:#ec4899">♀</span>'}</td>
@@ -2550,7 +2550,7 @@ async function loadUnassigned(page=1) {
             ${selBar}
             ${m.length?`<div class="tw"><table class="dt"><thead><tr><th><input type="checkbox" ${allOnPage?'checked':''} onchange="toggleBulkPage(this.checked)"></th><th>Name</th><th>Code</th><th>Type</th><th>Gender</th><th>Age Group</th><th>Phone</th></tr></thead><tbody>${m.map(x=>`<tr>
                 <td><input type="checkbox" class="unassigned-cb" value="${x.id}" ${_bulkSelected.has(parseInt(x.id,10))?'checked':''} onchange="unassignedToggle(this)"></td>
-                <td><div style="font-weight:600">${esc(x.student_name)} <span style="color:#64748b;font-weight:400">${esc(x.father_name)}</span></div><div style="margin-top:1px">${roleTags(x)}</div></td>
+                <td><div style="display:flex;align-items:center;gap:.55rem;min-width:0">${window.TgAvatar?TgAvatar.html((x.student_name||'')+' '+(x.father_name||''),x.photo_url,32):''}<div style="min-width:0"><div style="font-weight:600">${esc(x.student_name)} <span style="color:#64748b;font-weight:400">${esc(x.father_name)}</span></div><div style="margin-top:1px">${roleTags(x)}</div></div></div></td>
                 <td><span class="ch ch-i">${esc(x.member_code||'—')}</span></td>
                 <td>${mtBadge(x.member_type)}</td>
                 <td>${x.gender==='male'?'<span style="color:#2563eb">♂ Male</span>':'<span style="color:#ec4899">♀ Female</span>'}</td>
@@ -2646,7 +2646,7 @@ async function loadBulkCandidates(page=1) {
         const allOn=m.length>0&&m.every(x=>_bulkModalSelected.has(parseInt(x.id,10)));
         list.innerHTML=(m.length?m.map(x=>`<label style="display:flex;align-items:center;gap:.6rem;padding:.4rem .5rem;border-bottom:1px solid #f8fafc;cursor:pointer;font-size:.8rem" onmouseover="this.style.background='#faf5ff'" onmouseout="this.style.background=''">
             <input type="checkbox" class="bulk-cb" value="${x.id}" ${_bulkModalSelected.has(parseInt(x.id,10))?'checked':''} onchange="bulkModalToggle(this)">
-            <div style="flex:1"><strong>${esc(x.student_name)}</strong> ${esc(x.father_name||'')} <span class="ch ch-i" style="font-size:.5rem">${esc(x.member_code||'')}</span> ${mtBadge(x.member_type)} ${roleTags(x)}</div>
+            <div style="display:flex;align-items:center;gap:.55rem;flex:1;min-width:0">${window.TgAvatar?TgAvatar.html((x.student_name||'')+' '+(x.father_name||''),x.photo_url,32):''}<div style="min-width:0"><strong>${esc(x.student_name)}</strong> ${esc(x.father_name||'')} <span class="ch ch-i" style="font-size:.5rem">${esc(x.member_code||'')}</span> ${mtBadge(x.member_type)} ${roleTags(x)}</div></div>
             <span style="color:${x.gender==='male'?'#2563eb':'#ec4899'};font-size:.7rem">${x.gender==='male'?'♂':'♀'}</span>
         </label>`).join(''):'<div style="padding:1rem;text-align:center;color:#94a3b8">No unassigned members match this search.</div>')
         +(total>0?`<div style="padding:.45rem .5rem;font-size:.68rem;color:#94a3b8">Showing ${from}–${to} of ${total} unassigned member(s).</div>`:'')
@@ -2761,7 +2761,7 @@ async function loadGradeStudents(){
                             </div>
                         </div>
                     </div>
-                    <div class="tw"><table class="dt"><thead><tr><th>#</th><th>Student</th><th>Code</th><th>Score</th><th>Remark</th></tr></thead><tbody>${st.map((s,i)=>`<tr><td>${i+1}</td><td style="font-weight:600">${esc(s.student_name)}</td><td><code style="font-size:.7rem;background:#f1f5f9;padding:2px 6px;border-radius:4px">${esc(s.member_code||'—')}</code></td><td><input type="number" class="inp grade-input" oninput="updateLiveGradingProgress()" data-mid="${s.member_id||s.id}" data-rid="${s.record_id||''}" style="width:80px" min="0" max="${mx}" step="0.5" value="${s.score==null?'':s.score}"></td><td><input type="text" class="inp grade-remark" data-mid="${s.member_id||s.id}" style="width:140px" value="${esc(s.remark||s.remarks||'')}"></td></tr>`).join('')}</tbody></table></div>
+                    <div class="tw"><table class="dt"><thead><tr><th>#</th><th>Student</th><th>Code</th><th>Score</th><th>Remark</th></tr></thead><tbody>${st.map((s,i)=>`<tr><td>${i+1}</td><td style="font-weight:600"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html(s.student_name,s.photo_url,28):''}<span style="min-width:0">${esc(s.student_name)}</span></span></td><td><code style="font-size:.7rem;background:#f1f5f9;padding:2px 6px;border-radius:4px">${esc(s.member_code||'—')}</code></td><td><input type="number" class="inp grade-input" oninput="updateLiveGradingProgress()" data-mid="${s.member_id||s.id}" data-rid="${s.record_id||''}" style="width:80px" min="0" max="${mx}" step="0.5" value="${s.score==null?'':s.score}"></td><td><input type="text" class="inp grade-remark" data-mid="${s.member_id||s.id}" style="width:140px" value="${esc(s.remark||s.remarks||'')}"></td></tr>`).join('')}</tbody></table></div>
                     <div style="padding:1rem;display:flex;justify-content:space-between;align-items:center;background:#f8fafc;border-top:1px solid #e2e8f0">
                         <span style="font-size:.75rem;color:#64748b"><i class="fa-solid fa-circle-info"></i> Enter scores for each student and click Save All Grades</span>
                         <button class="btn btn-p" onclick="saveAllGrades(${aid})"><i class="fa-solid fa-save"></i> Save All Grades</button>

@@ -184,6 +184,31 @@ def db(sql):
     return r.stdout.strip()
 
 
+def reset_rate_buckets():
+    """Clear the disposable world's rate-limit state (both limiter backends).
+
+    The whole live suite shares one client address (127.0.0.1), so a full run
+    can exhaust the per-endpoint minute windows (e.g. attendance_save 30/min,
+    attendance_submit 20/min) and later guard files then see 429 responses
+    that belong to accumulated traffic, not to the contracts under test.
+    None of the live guards that call this assert rate-limit behaviour — the
+    limiter itself stays fully exercised by test_login_throttle.py and the
+    ACM throttle guards. Production code is untouched; the disposable world
+    is reset between tests exactly like its database rows already are.
+    """
+    try:
+        db("DELETE FROM security_rate_limits")
+    except RuntimeError:
+        pass  # pristine world without migration 008: nothing to clear
+    cache_dir = ROOT / "admin" / "uploads" / "cache"
+    if cache_dir.is_dir():
+        for cache in cache_dir.glob("rate_*.json"):
+            try:
+                cache.unlink()
+            except OSError:
+                pass
+
+
 class WebSession:
     def __init__(self, role):
         self.role = role
@@ -245,8 +270,20 @@ def mobile_token(role):
         data=json.dumps({"username": USERS[role], "password": PASSWORD}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode("utf-8"))["data"]["token"]
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))["data"]["token"]
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        # Login-bucket pollution from earlier suites in the same run: the
+        # disposable world's limiter state is cleared and the login retried
+        # exactly once. No test asserts login throttling through this
+        # helper — test_login_throttle.py pins the limiter at source level
+        # and test_comm_e2e.py asserts throttling of its own write bursts.
+        reset_rate_buckets()
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))["data"]["token"]
 
 
 def mobile(token, method, path, payload=None):

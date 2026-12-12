@@ -90,9 +90,16 @@ class MobilePhase4Tests(unittest.TestCase):
         self.assertIn("const validStatuses = {'present', 'absent', 'late', 'excused'};", self.db)
         self.assertIn("(await getPendingMezmurCount())", self.db)
         self.assertIn("(await getPendingHymnOpsCount());", self.db)
-        # Phase 5 natural key plus active owner/scope isolation.
-        pending = self.db[self.db.find('getPendingMezmurRecords'):
-                          self.db.find('getPendingMezmurRecords') + 1000]
+        # Phase 5 natural key plus active owner/scope isolation. sql/109 keeps
+        # the SAME key column (the section slot) and feeds it an opaque
+        # `class:<id>` bucket, so this contract is unchanged on purpose: the
+        # outbox's business key is the F8 data-loss surface.
+        # Anchor on the DECLARATION, not the first mention: the class-scoped
+        # wrapper (sql/109) names the same method earlier in the file.
+        anchor = self.db.find(
+            'Future<List<Map<String, dynamic>>> getPendingMezmurRecords(')
+        self.assertNotEqual(anchor, -1)
+        pending = self.db[anchor:anchor + 1000]
         self.assertIn("'date = ? AND section = ? AND synced = 0 '", pending)
         self.assertIn('owner_user_id = ?', pending)
         self.assertIn('created_authorization_version = ?', pending)
@@ -101,6 +108,8 @@ class MobilePhase4Tests(unittest.TestCase):
         self.assertIn("claimNextLegacyOperation", self.sync)
         self.assertIn("LegacyOperationKind.mezmur", self.sync)
         self.assertIn("_api.saveMezmurSheet(", self.sync)
+        # ...and the class endpoint for class-keyed packets (sql/109).
+        self.assertIn("_api.saveMezmurClassSheet(", self.sync)
         self.assertIn("settleLegacyOperation", self.sync)
         self.assertIn("final int pendingMezmur;", self.sync)
         # idempotency key and immutable packet kind ride every delivery.
@@ -115,7 +124,7 @@ class MobilePhase4Tests(unittest.TestCase):
             "TeacherActionBar", "SubmittedBar", "PacketLock",
             "showQuickConfirm", "showUndoToast", "StatusBanner.error",
             "StudentListSkeleton", "EmptyState", "HapticFeedback",
-            "_orAbsent", "saveMezmurLocal",
+            "_orAbsent", "saveMezmurClassLocal",
         ]:
             self.assertIn(symbol, self.att)
 

@@ -79,8 +79,11 @@ class MobileLocalStorageTests(unittest.TestCase):
         self.assertNotIn("await backup.rename(path)", self.database)
 
     def test_migration_failure_gets_specific_preservation_guidance(self):
-        self.assertIn("migrationRecoveryRequired: error is OfflineDatabaseRecoveryRequired",
-                      self.main)
+        # The flag may be computed inline or via a local (the dev-line
+        # startup-watchdog refactor uses `isRecovery`) — it must still
+        # derive from the OfflineDatabaseRecoveryRequired marker.
+        self.assertIn("error is OfflineDatabaseRecoveryRequired", self.main)
+        self.assertIn("migrationRecoveryRequired:", self.main)
         self.assertIn("Do not clear app data or reinstall", self.main)
         self.assertIn("Offline database files need review", self.main)
 

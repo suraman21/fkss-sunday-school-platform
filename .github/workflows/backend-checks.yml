@@ -257,6 +257,62 @@ jobs:
           cat /tmp/ssms-live-server.log
           exit 1
 
+      - name: PDO named placeholders (real MariaDB)
+        # The activation queue failed with "temporarily unavailable" and was
+        # cleared as a server problem, because the query passed under PDO_PGSQL
+        # in a local harness. It was a dialect problem: with
+        # ATTR_EMULATE_PREPARES => false, PDO rewrites each named parameter to
+        # its own positional '?', so a name used four times needs four values.
+        # Given one, MariaDB answers HY093 from execute(). PDO_PGSQL and
+        # PDO_SQLITE never complain, so only this engine can catch it.
+        #
+        # This runs the shipped services against the MariaDB service above and
+        # asserts both that the old statement shape really does fail here and
+        # that the fixed one returns rows. It creates and drops its own
+        # _pdoprobe_* tables and writes to nothing else.
+        env:
+          SSMS_DB_NAME: ssms_comm_e2e
+          # Placed BEFORE the pytest step on purpose: that step has a
+          # pre-existing failure on main, and a failed step skips every
+          # later one. A proof that only runs when an unrelated suite is
+          # green is a proof that never runs.
+        # NOTE ON THE SHELL: GitHub's default non-interactive shell runs with
+        # -e, so any non-zero command aborts the step. That killed the first
+        # two versions of this step before they could say anything, and the
+        # job reported only "exit code 1". Fail soft, then report explicitly.
+        run: |
+          set +e
+          set -uo pipefail
+
+          # ONE annotation carrying the whole output. GitHub keeps only 10
+          # annotations per step, so the previous tail-per-line loop lost
+          # exactly the lines that mattered -- the failure was the last one.
+          report() {
+            if [ -s /tmp/pdoprobe.out ]; then
+              echo "::error::probe output: $(tr '\n' '|' < /tmp/pdoprobe.out | tail -c 5000)"
+            else
+              echo "::error::the harness produced no output at all"
+            fi
+          }
+
+          php -d display_errors=1 -d error_reporting=E_ALL \
+            tests/e2e/acm_named_placeholder_mariadb.php > /tmp/pdoprobe.out 2>&1
+          rc=$?
+          echo "::notice::harness exited ${rc}"
+          sed -n '1,40p' /tmp/pdoprobe.out
+
+          if [ "$rc" -eq 0 ] && grep -q 'NAMED-PLACEHOLDER PROOF: PASS' /tmp/pdoprobe.out; then
+            echo "proof passed"
+            exit 0
+          fi
+          if [ "$rc" -eq 3 ]; then
+            echo "::error::the proof could not run here; a skipped proof verifies nothing."
+          else
+            echo "::error::the named-placeholder proof did not pass (exit ${rc})."
+          fi
+          report
+          exit 1
+
       - name: Run tests/security
         env:
           SSMS_DB_NAME: ssms_comm_e2e
@@ -265,12 +321,73 @@ jobs:
           TZ: Africa/Addis_Ababa
         run: |
           set -uo pipefail
+          # THE STEP WAS KILLING ITSELF AT THE NEXT LINE.
+          # GitHub runs `run:` blocks with `bash -e`. `pipefail` makes the
+          # pipeline below return pytest's non-zero status, so `-e` aborted the
+          # script there -- before `rc=` was read and before any of the
+          # reporting below could run. That is why the job has only ever said
+          # "Process completed with exit code 1": every line after the test run
+          # was dead code. The PDO probe above documents this precise hazard
+          # ("that killed the first two versions of this step"); this step had
+          # the same bug and nobody could see it, because the evidence it would
+          # have printed was behind the abort.
+          set +e
           # -rs reports every skip with its reason so the gate below can count
           # them and a human can see which test opted out.
           python -m pytest tests/security -q -rs --durations=10 \
             2>&1 | tee /tmp/pytest.out
           rc="${PIPESTATUS[0]}"
           echo "pytest exit=${rc}"
+
+          # WHY THIS REPORT EXISTS
+          # This job failed on every run in visible history while the log
+          # endpoint returned EOF, so the only thing anyone could see was
+          # "Process completed with exit code 1". A red step that names its
+          # failures is fixable; one that says "exit code 1" is a permanent
+          # mystery. These annotations are the job explaining itself, and they
+          # survive even when the log download does not.
+          #
+          # GitHub keeps at most 10 annotations of one level per step, which
+          # is why the whole list goes into ONE annotation rather than one per
+          # failing test -- the same reason the PDO probe above uses `report`.
+          # pytest's `-q` has no short-summary block, so there is no
+          # `FAILED test::name` line to grep. The per-test headers in the
+          # FAILURES section are the only place the names appear:
+          #     _______ test_name[param] _______
+          # Read those, and fall back to the summary line when a run failed in
+          # a way that produced no FAILURES section at all (a collection error,
+          # an interrupted run).
+          failing=$(grep -E '^_+ .* _+$' /tmp/pytest.out \
+                      | sed -E 's/^_+ //; s/ _+$//' | sort -u || true)
+          summary=$(grep -E '^[0-9]+ (failed|passed|error)' /tmp/pytest.out | tail -1 || true)
+          if [ -z "${failing}" ] && [ -n "${summary}" ]; then
+            failing="${summary}"
+          fi
+          if [ -n "${failing}" ]; then
+            count=$(printf '%s\n' "${failing}" | wc -l)
+            echo "::error title=${count} failing security check(s)::$(printf '%s\n' "${failing}" | head -40 | tr '\n' '|')"
+          fi
+          if [ -n "${summary}" ]; then
+            echo "::notice title=pytest summary::${summary}"
+          fi
+
+          # The NAMES alone send the next person back to a log they cannot
+          # read. Pair each failure with the line that actually decided it:
+          # the last non-empty line of its block, which is the assertion or
+          # the exception. Capped hard, because an annotation is not a log.
+          if [ -s /tmp/pytest.out ]; then
+            reasons=$(awk '
+              /^_+ .* _+$/ { if (name != "") print name " => " last; name=$0; last=""; next }
+              /^=+ (short test summary|FAILURES|=+$)/ { next }
+              /^[[:space:]]*$/ { next }
+              { if (name != "") last=$0 }
+              END { if (name != "") print name " => " last }
+            ' /tmp/pytest.out | sed -E 's/^_+ //; s/ _+//; s/[[:space:]]+/ /g' | cut -c1-300 | head -14 || true)
+            while IFS= read -r line; do
+              [ -n "${line}" ] && echo "::warning title=failure reason::${line}"
+            done <<< "${reasons}"
+          fi
+
           exit "$rc"
 
       - name: Fail if any test skipped
@@ -416,6 +533,37 @@ jobs:
 
       - name: Run ACM PHPUnit suite
         run: ./vendor/bin/phpunit -c acm/phpunit.xml
+
+  members-phpunit:
+    name: Members app contracts (PHPUnit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          # The members app declares strict_types and uses 8.1+ syntax
+          # (str_contains/str_starts_with, readonly-ish patterns).
+          php-version: '8.4'
+          coverage: none
+
+      # vendor/ is tracked in this repository (tracked-vendor model) but
+      # vendor/bin/ is not, so phpunit is NOT present in a fresh checkout.
+      # Downloading the PHAR sidesteps that without touching the tracked tree,
+      # and without composer update rewriting composer.lock during a test run.
+      - name: Fetch PHPUnit
+        run: |
+          set -euo pipefail
+          curl -fsSL -o phpunit.phar https://phar.phpunit.de/phpunit-11.phar
+          php phpunit.phar --version
+
+      # members/tests/bootstrap.php loads the app's static autoloader
+      # (members/autoload.php) directly — the repository convention, an
+      # explicit manifest rather than an SPL resolver outside vendor/.
+      - name: Run members app contracts
+        run: php -d error_reporting=E_ALL phpunit.phar -c members/phpunit.xml
 
   migration-hygiene:
     name: Migration numbering
@@ -674,9 +822,15 @@ jobs:
       - name: Verify actual release-set identity and PHP architecture publication guards
         run: |
           set -euo pipefail
+          # The release set must carry the identity THIS tree declares:
+          # production main pins com.arkeonethiopia.fkss; the dev beta line
+          # pins com.arkeonethiopia.fkss.beta (installs beside production).
+          EXPECTED_PACKAGE="$(sed -n 's/^[[:space:]]*applicationId = "\(.*\)"/\1/p' android/app/build.gradle)"
+          test -n "$EXPECTED_PACKAGE"
           VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)"
           python ../../tests/e2e/android_release_artifacts.py "dist/$VERSION" \
-            --report build/android-release-set.json --summary "$GITHUB_STEP_SUMMARY"
+            --report build/android-release-set.json --summary "$GITHUB_STEP_SUMMARY" \
+            --expected-package "$EXPECTED_PACKAGE"
           git diff --exit-code -- pubspec.yaml pubspec.lock android
 
       # Owner-approved storage policy: actual verification is mandatory above.

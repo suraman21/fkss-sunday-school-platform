@@ -247,6 +247,48 @@ class MezmurMigrationOrdering(unittest.TestCase):
         self.assertIn("031 -> 032 -> 033", runbook)
 
 
+class ConstraintNamesAreSchemaUnique(unittest.TestCase):
+    """InnoDB requires FOREIGN KEY / CHECK constraint names to be unique per
+    DATABASE, not per table.
+
+    sql/108 created `member_section_periods` with `CONSTRAINT fk_msp_member`,
+    a name sql/017 had already given `member_staff_positions`. Applying it
+    failed with errno 121 "Duplicate key on write or update", which reads like
+    a corrupted index and is really a namespace collision. Nothing caught it:
+    the statement is valid SQL, `CREATE TABLE IF NOT EXISTS` does not help
+    because the table does not exist yet, and every static check passed. The
+    only way to see it is to compare names across the whole schema — so that
+    is what this does.
+    """
+
+    def _names(self):
+        import collections
+        import re as _re
+        found = collections.defaultdict(list)
+        for path in sorted(SQL.glob("*.sql")):
+            body = "\n".join(
+                line.split("--")[0]
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            )
+            for m in _re.finditer(r"CONSTRAINT\s+`([^`]+)`", body, _re.I):
+                found[m.group(1)].append(path.name)
+        return found
+
+    def test_no_constraint_name_is_used_twice(self):
+        dupes = {k: v for k, v in self._names().items() if len(v) > 1}
+        self.assertEqual(
+            dupes, {},
+            "constraint names must be unique across the schema; a repeat fails "
+            "at apply time with errno 121, not at review time",
+        )
+
+    def test_member_section_periods_does_not_claim_sql017_s_name(self):
+        # The regression this class exists for.
+        names = self._names()
+        self.assertIn("fk_msp_period_member", names)
+        self.assertEqual(names["fk_msp_member"], ["017_identity_codes.sql"])
+
+
 class ConditionalUniquesAreVisible(unittest.TestCase):
     """Finding H — safety preserved, silence removed."""
 

@@ -115,6 +115,7 @@ $backUrl = $userRole === 'teacher' ? '/admin/dashboards/teacher.php' : '/admin/d
 
 <script>window.LA_CONFIG = <?= json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;</script>
 <script src="/admin/js/danger_confirm.js?v=20261022dc4"></script>
+<script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
 <script>
 (function () {
   'use strict';
@@ -162,7 +163,7 @@ $backUrl = $userRole === 'teacher' ? '/admin/dashboards/teacher.php' : '/admin/d
         '<td>' + esc(it.class_name) + '</td>' +
         '<td>' + esc(it.subject_name || it.subject_name_en || ('#' + it.subject_id)) + '</td>' +
         '<td>L' + esc(it.lesson_no) + '</td>' +
-        '<td class="opt">' + esc(it.teacher_name || ('#' + it.teacher_id)) + '</td>' +
+        '<td class="opt"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(it.teacher_name||('#'+it.teacher_id),null,26):'')+'<span style="min-width:0">'+esc(it.teacher_name || ('#' + it.teacher_id))+'</span></span></td>' +
         '<td><span class="pill pill-' + esc(it.status) + '">' + esc(it.status) + '</span>' + (cancelled ? ' <span class="pill pill-cancelled" title="Does not count">cancelled</span>' : '') + '</td>' +
         '<td class="opt">' + esc(it.note) + '</td>' +
         (cfg.canCancel ? '<td>' + (cancelled ? '' : '<button class="rc-btn rc-btn-ghost rc-btn-sm" data-cancel="' + esc(it.session_id) + '" type="button">Cancel lesson</button>') + '</td>' : '') +

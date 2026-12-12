@@ -8,6 +8,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/backend/ethiopian_date.php';
 require_once __DIR__ . '/backend/services/MemberFileService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 require_once __DIR__ . '/backend/services/MemberImportService.php';
 require_once __DIR__ . '/backend/services/MemberSearchService.php';
 
@@ -21,7 +22,12 @@ if (!function_exists('chk')) {
 if (!function_exists('fixPath')) {
     function fixPath($path) {
         if (empty($path)) return '';
+        // Quotes/control chars would break the onclick/src attribute sinks
+        // downstream — mirror the tgAvatarSafeSrc reject set.
+        if (preg_match('/[\'"<>`\x00-\x1F\x7F]/', (string)$path)) return '';
         if (strpos($path, 'http') === 0) return $path;
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        if ($r2 !== '') return $r2;
         $path = ltrim($path, '/');
         if (strpos($path, 'uploads/') === 0) return '/admin/' . $path;
         if (strpos($path, 'admin/') === 0) return '/' . $path;
@@ -42,8 +48,65 @@ if (!function_exists('isPDF')) {
     }
 }
 if (!function_exists('memberFileUrl')) {
-    function memberFileUrl($memberId, $field) {
-        return '/admin/member_file.php?member_id=' . (int)$memberId . '&field=' . rawurlencode($field);
+    function memberFileUrl($memberId, $field, $size = null) {
+        $url = '/admin/member_file.php?member_id=' . (int)$memberId . '&field=' . rawurlencode($field);
+        if ($size !== null) {
+            $url .= '&size=' . (int)$size;
+        }
+        return $url;
+    }
+}
+
+if (!function_exists('photoSrc')) {
+    /**
+     * Small-display src for a member photo: the Telegram-style ladder
+     * step (@160/@320/@640/@1280) when R2 serves it, the original path
+     * otherwise (local mode). Fullscreen/zoom clicks pass 1280; print
+     * and ID-card surfaces never use this helper — they keep the
+     * original full-resolution file.
+     */
+    function photoSrc($storedPath, $size) {
+        $sized = \App\Services\MemberPhotoMediaService::publicUrlSized((string)$storedPath, (int)$size);
+        return $sized !== '' ? $sized : fixPath($storedPath);
+    }
+}
+
+if (!function_exists('photoFallbackAttrs')) {
+    /**
+     * Attributes for a ladder photo <img> so a missing @N.webp rendition
+     * never shows a broken-image icon: on error, retry the original file
+     * once (always backfilled), then swap in the shared "No image is
+     * uploaded" placeholder. Append right after src="…":
+     *   <img src="<?= photoSrc($p, 640) ?>"<?= photoFallbackAttrs($p) ?> …>
+     */
+    function photoFallbackAttrs(string $storedPath): string
+    {
+        $orig = fixPath($storedPath);
+        // Unquoted HTML attrs keep the JS single-quoted string intact.
+        $placeholder = '<div class=ph-empty><i class=fas fa-user></i><span>No image is uploaded</span></div>';
+        if ($orig === '') {
+            return ' onerror="this.outerHTML=\'' . $placeholder . '\'"';
+        }
+        return ' data-fallback="' . e($orig) . '"'
+            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.outerHTML=\'' . $placeholder . '\'}"';
+    }
+}
+
+if (!function_exists('memberFileFallbackAttrs')) {
+    /**
+     * Attributes for a guardian/member_file <img>: retry the original
+     * (unsized) URL once — ?size= renditions may not exist yet — then
+     * swap in the shared "No image is uploaded" placeholder.
+     */
+    function memberFileFallbackAttrs(int $memberId, string $field): string
+    {
+        $orig = memberFileUrl($memberId, $field);
+        $placeholder = '<div class=ph-empty><i class=fas fa-user-group></i><span>No image is uploaded</span></div>';
+        if ($orig === '') {
+            return ' onerror="this.outerHTML=\'' . $placeholder . '\'"';
+        }
+        return ' data-fallback="' . e($orig) . '"'
+            . ' onerror="if(!this.dataset.fb&&this.getAttribute(\'src\')!==this.getAttribute(\'data-fallback\')){this.dataset.fb=1;this.src=this.getAttribute(\'data-fallback\')}else{this.outerHTML=\'' . $placeholder . '\'}"';
     }
 }
 if (!function_exists('field')) { 
@@ -64,6 +127,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     });
     
     $newUploadedPaths = [];
+    $deferredRenditions = [];
     $uploadsCommitted = false;
     try {
         // Validate CSRF token
@@ -211,15 +275,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
 
     // File validation/storage is isolated from the UI and database update.
-    $storeUpload = static function (string $field) use (&$newUploadedPaths): ?string {
-        $result = \App\Services\MemberFileService::storeRequestUpload($field);
+    $storeUpload = static function (string $field) use (&$newUploadedPaths, &$deferredRenditions): ?string {
+        try {
+            // Defer the rendition ladder: it runs after the JSON response
+            // (GD + R2 PUTs) so the save itself stays instant.
+            $result = \App\Services\MemberFileService::storeRequestUpload($field, true);
+        } catch (Throwable $uploadBoom) {
+            // Unexpected storage failure (R2/GD/temp): surface it as an
+            // upload error with its log reference — never the generic save error.
+            $uploadRef = reportInternalError('Member upload failed (' . $field . ')', $uploadBoom);
+            throw new InvalidArgumentException('The file could not be processed. (ref SSMS:' . $uploadRef . ')');
+        }
         if ($result['error'] !== null) {
             throw new InvalidArgumentException($result['error']);
         }
         if ($result['path'] !== null) {
             $newUploadedPaths[] = $result['path'];
+            if (!empty($result['rendition_source'])) {
+                $deferredRenditions[] = [
+                    'source' => (string)$result['rendition_source'],
+                    'key' => (string)$result['path'],
+                    'cleanup' => !empty($result['rendition_cleanup']),
+                ];
+            }
         }
         return $result['path'];
+    };
+    // Best-effort cleanup for deferred ladder temps on any failure path
+    // (the stored files themselves are discarded with $newUploadedPaths).
+    $cleanupDeferred = static function () use (&$deferredRenditions): void {
+        foreach ($deferredRenditions as $dr) {
+            if (!empty($dr['cleanup'])) @unlink($dr['source']);
+        }
+        $deferredRenditions = [];
     };
     $student_photo_path      = $storeUpload('student_photo') ?? $cur['student_photo_path'];
     $guardian_photo_path     = $storeUpload('guardian_photo') ?? $cur['guardian_photo_path'];
@@ -327,7 +415,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ] as $column => $newPath) {
             $oldPath = $cur[$column] ?? null;
             if ($newPath && $oldPath && $newPath !== $oldPath) {
-                \App\Services\MemberFileService::discard($oldPath);
+                try {
+                    \App\Services\MemberFileService::discard($oldPath);
+                } catch (Throwable $discardBoom) {
+                    error_log('Member file discard failed (best-effort) for member ' . $id . ': ' . $discardBoom->getMessage());
+                }
             }
         }
         // Audit the member update (enterprise accountability).
@@ -376,17 +468,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             error_log('Search write-through failed for member ' . $id . ': ' . $searchError->getMessage());
         }
         echo json_encode(['status' => 'success', 'message' => 'Member updated successfully']); 
+        // Photo ladder work (GD + R2 PUTs) runs AFTER the response so the
+        // save feels instant; the sheet's onerror fallbacks cover the brief
+        // window before the @N copies exist. Fail-soft by contract.
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        }
+        foreach ($deferredRenditions as $dr) {
+            try {
+                \App\Services\MemberPhotoMediaService::generateRenditions($dr['source'], $dr['key']);
+            } catch (Throwable $drError) {
+                error_log('Deferred photo renditions failed: ' . $drError->getMessage());
+            }
+        }
+        $cleanupDeferred();
     } else { 
         $conn->rollback();
         foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
-        reportInternalError('Member update execution failed', $stmt->error);
-        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member.']);
+        $cleanupDeferred();
+        $updateRef = reportInternalError('Member update execution failed', $stmt->error);
+        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
     $stmt->close();
     
     } catch (InvalidArgumentException $e) {
         try { $conn->rollback(); } catch (Throwable $r) {}
         foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
+        $cleanupDeferred();
         $uploadMessage = $e->getMessage();
         echo json_encode(['status' => 'error', 'message' => 'Upload error: ' . $uploadMessage]);
     } catch (Throwable $e) {
@@ -394,8 +502,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$uploadsCommitted) {
             foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
         }
-        reportInternalError('Member update failed', $e);
-        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member.']);
+        $cleanupDeferred();
+        $updateRef = reportInternalError('Member update failed', $e);
+        echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
     exit;
 }
@@ -444,6 +553,7 @@ $fullName = trim($m['student_name'] . ' ' . $m['father_name'] . ' ' . $m['grandf
 
 
 <style>
+:root{--z-content:1;--z-sticky:100;--z-header:200;--z-nav:900;--z-dock:950;--z-fab:1000;--z-toast:1100;--z-overlay:1200;--z-impersonate:1300;--z-tooltip:1400}
 /* ============================================================
    FKSS Member Profile — on-brand maroon + gold
    Uses the design-system CSS variables (themes/fkss/theme.css):
@@ -586,6 +696,14 @@ $fullName = trim($m['student_name'] . ' ' . $m['father_name'] . ' ' . $m['grandf
 }
 .mm-alert.ok{background:var(--school-success-bg,rgba(34,197,94,.1));color:#14532d;border-color:rgba(34,197,94,.25);}
 .mm-alert.err{background:var(--school-danger-bg,rgba(239,68,68,.1));color:#7f1d1d;border-color:rgba(239,68,68,.25);}
+.mm-progress{display:flex;align-items:center;gap:8px;padding:8px 14px 0;}
+.mm-progress[hidden]{display:none!important;}
+.mm-progress-track{flex:1;height:6px;background:rgba(128,0,0,.12);border-radius:999px;overflow:hidden;}
+.mm-progress-bar{height:100%;width:0;background:#800000;border-radius:999px;transition:width .15s ease;}
+.mm-progress-text{font-size:11px;color:var(--school-text-muted,#64748b);min-width:36px;text-align:right;}
+.mm-photo .ph-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;color:var(--school-text-muted,#94a3b8);gap:4px;text-align:center;padding:6px;box-sizing:border-box;}
+.mm-photo .ph-empty i{font-size:26px;}
+.mm-photo .ph-empty span{font-size:9px;line-height:1.25;}
 
 /* ── Content container ───────────────────────────────────── */
 .mm-content{padding:18px;padding-bottom:30px;}
@@ -917,18 +1035,18 @@ $mmRoles = [
     <div class="mm-hero">
         <div class="mm-hero-row">
             <div class="mm-photo-stack">
-                <div class="mm-photo" title="Student photo" onclick="openDocFullscreen('<?= fixPath($m['student_photo_path']) ?>')">
+                <div class="mm-photo" title="<?= empty($m['student_photo_path']) ? 'No image is uploaded' : 'Student photo' ?>" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>', '<?= fixPath($m['student_photo_path']) ?>')">
                     <?php if (!empty($m['student_photo_path'])): ?>
-                        <img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
+                        <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user"></i>
                     <?php endif; ?>
                     <span class="mm-photo-label">Student</span>
                 </div>
                 <?php if (!empty($m['guardian_photo_path']) || !empty($m['guardian_name'])): ?>
-                <div class="mm-photo guard" title="Guardian photo" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
+                <div class="mm-photo guard" title="<?= empty($m['guardian_photo_path']) ? 'No image is uploaded' : 'Guardian photo' ?>" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                     <?php if (!empty($m['guardian_photo_path'])): ?>
-                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
+                        <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" decoding="async">
                     <?php else: ?>
                         <i class="fas fa-user-group" style="font-size:22px;"></i>
                     <?php endif; ?>
@@ -1064,13 +1182,26 @@ $mmRoles = [
                                     </span>
                                 </div>
                                 <div class="mm-info"><span class="mm-info-label">Age</span><span class="mm-info-value"><?= !empty($m['age']) ? (int)$m['age'].' years old' : '<span class="mm-info-value muted">—</span>' ?></span></div>
+                                <?php
+                                /* Section and Age Group are the SAME axis (age decides the
+                                   section), so they belong in one cell — but the cell must be
+                                   labelled by the canonical section name, never by the raw
+                                   stored code ('7_13') and never by the word "section" alone
+                                   when the member is unassigned. */
+                                $mmSecName = \App\Services\MemberCategory::canonicalizeSection(
+                                    $m['current_section'] ?? '', $m['age_group'] ?? ''
+                                );
+                                $mmAgeRange = \App\Services\MemberCategory::ageRangeLabel($m['age_group'] ?? '');
+                                ?>
                                 <div class="mm-info"><span class="mm-info-label">Section / Age Group</span>
                                     <span class="mm-info-value">
-                                        <?php if (!empty($m['current_section'])) echo e($m['current_section']);
-                                              elseif (!empty($m['age_group'])) echo e($m['age_group']);
-                                              else echo '<span class="mm-info-value muted">—</span>'; ?>
-                                        <?php if (!empty($m['age_group']) && trim((string)$m['age_group']) !== trim((string)($m['current_section'] ?? ''))): ?>
-                                            <span class="sub">Age group: <?= e($m['age_group']) ?></span>
+                                        <?php if ($mmSecName !== '' && $mmSecName !== '—'): ?>
+                                            <?= e($mmSecName) ?>
+                                        <?php else: ?>
+                                            <span class="mm-info-value muted">Unassigned</span>
+                                        <?php endif; ?>
+                                        <?php if ($mmAgeRange !== null): ?>
+                                            <span class="sub">Ages <?= e($mmAgeRange) ?></span>
                                         <?php endif; ?>
                                     </span>
                                 </div>
@@ -1171,7 +1302,7 @@ $mmRoles = [
                                 </div>
                             <?php else: foreach ($famGuardians as $famG): ?>
                                 <div class="mm-fam-g">
-                                    <div class="av"><?= e($initials((string)($famG['display_name'] ?? 'G'))) ?></div>
+                                    <?= tgAvatarHtml((string)($famG['display_name'] ?? 'G'), null, 40) ?>
                                     <div class="who">
                                         <div class="nm"><?= e((string)$famG['display_name']) ?></div>
                                         <div class="meta">
@@ -1202,7 +1333,7 @@ $mmRoles = [
                                         $famSName = (string)($famS['student_name'] ?: ($famS['full_name_am'] ?? ''));
                                     ?>
                                     <a class="mm-sib" href="/admin/dashboard.php?member=<?= (int)$famS['id'] ?>" onclick="return window.MemberNav ? MemberNav.go(<?= (int)$m['id'] ?>, <?= (int)$famS['id'] ?>) : true;" title="Open <?= e($famSName) ?>">
-                                        <div class="av"><?= e($initials($famSName)) ?></div>
+                                        <?= tgAvatarHtml($famSName, tgPhotoUrl($famS['student_photo_path'] ?? null), 40) ?>
                                         <div>
                                             <div class="nm"><?= e($famSName) ?></div>
                                             <div class="meta"><?= e((string)($famS['member_code'] ?: 'no code')) ?><?= trim((string)($famS['current_section'] ?? '')) !== '' ? ' · '.e((string)$famS['current_section']) : '' ?></div>
@@ -1250,12 +1381,12 @@ $mmRoles = [
                         <div class="mm-card-body">
                             <div class="mm-photos">
                                 <div class="mm-photo-wrap">
-                                    <div class="ph" onclick="openDocFullscreen('<?= fixPath($m['student_photo_path']) ?>')">
+                                    <div class="ph" onclick="openDocFullscreen('<?= photoSrc($m['student_photo_path'], 1280) ?>', '<?= fixPath($m['student_photo_path']) ?>')">
                                         <?php if (!empty($m['student_photo_path'])): ?>
-                                            <img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
+                                            <img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
-                                            <div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div>
+                                            <div class="ph-empty"><i class="fas fa-user"></i><span>No image is uploaded</span></div>
                                         <?php endif; ?>
                                     </div>
                                     <div class="lbl">Student</div>
@@ -1263,10 +1394,10 @@ $mmRoles = [
                                 <div class="mm-photo-wrap">
                                     <div class="ph" onclick="openDocFullscreen('<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>')">
                                         <?php if (!empty($m['guardian_photo_path'])): ?>
-                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
+                                            <img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" loading="lazy" decoding="async">
                                             <span class="zoom"><i class="fas fa-magnifying-glass-plus"></i></span>
                                         <?php else: ?>
-                                            <div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div>
+                                            <div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No image is uploaded</span></div>
                                         <?php endif; ?>
                                     </div>
                                     <div class="lbl">Guardian</div>
@@ -1348,7 +1479,8 @@ $mmRoles = [
                             <a class="mm-fam-btn" style="justify-content:center;padding:10px;color:#6d28d9;background:rgba(124,58,237,.1);border-color:rgba(124,58,237,.2);" href="/admin/dashboard.php?section=family&guardian=<?= (int)$g0['id'] ?>" onclick="return window.MemberNav ? MemberNav.manageFamily(<?= (int)$g0['id'] ?>) : true;"><i class="fas fa-people-roof"></i> Manage Family</a>
                             <?php endif; ?>
                             <?php if (in_array((string)($_SESSION['admin_role'] ?? ''), ['super_admin','school_admin','hr_dept','info_dept'], true)): ?>
-                            <button type="button" class="mm-fam-btn" style="justify-content:center;padding:10px;color:#7f1d1d;background:rgba(220,38,38,.08);border-color:rgba(220,38,38,.2);" onclick="if(confirm('Archive this member? They will move to Old Members Archive.')){archiveMember(<?= (int)$m['id'] ?>, <?= json_encode($fullName) ?>);}"><i class="fas fa-box-archive"></i> Archive Member</button>
+                            <button type="button" class="mm-fam-btn mm-archive-btn" aria-describedby="mmArchiveWarn" data-archive-id="<?= (int)$m['id'] ?>" data-archive-name="<?= e($fullName) ?>" style="justify-content:center;padding:10px;color:#7f1d1d;background:rgba(220,38,38,.08);border-color:rgba(220,38,38,.2);"><i class="fas fa-box-archive"></i> Archive Member</button>
+                            <div id="mmArchiveWarn" class="text-[11px] text-red-700 mt-1">Archiving moves this member to the Old Members Archive and takes them out of the active list.</div>
                             <?php endif; ?>
                         </div>
                     </div>
@@ -1418,11 +1550,34 @@ $mmRoles = [
                                 </div>
                                 <div class="mm-row">
                                     <div class="mm-form-group">
-                                        <label class="mm-label">Current Section <span class="hint">Class / age group assignment</span></label>
-                                        <input type="text" name="current_section" value="<?= e($m['current_section'] ?? '') ?>" class="mm-input" placeholder="e.g. Grade 5, Youth…" autocomplete="off">
+                                        <label class="mm-label">Current Section (መዝሙር / age group) <span class="hint">Children · Intermediate · Youth — not a school grade</span></label>
+                                        <?php
+                                        // Preserve a legacy non-canonical value (e.g. an old
+                                        // "Grade 5") as its own option. Without this, a no-op
+                                        // save would silently blank the field — the same
+                                        // no-op-write defect the age field has.
+                                        $mmScStored  = trim((string)($m['current_section'] ?? ''));
+                                        $mmScCurrent = \App\Services\MemberCategory::canonicalizeSection($mmScStored, $m['age_group'] ?? '');
+                                        $mmScUnknown = $mmScStored !== ''
+                                            && \App\Services\MemberCategory::normalizeSectionAm($mmScStored) === null;
+                                        ?>
+                                        <select name="current_section" class="mm-input">
+                                            <option value="" <?= sel($mmScStored, '') ?>>— No section —</option>
+                                            <?php if ($mmScUnknown): ?>
+                                            <option value="<?= e($mmScStored) ?>" selected><?= e($mmScStored) ?> (not a Mezmur section — please correct)</option>
+                                            <?php endif; ?>
+                                            <?php foreach (\App\Services\MemberCategory::sections() as $mmScCode => $mmSc): ?>
+                                            <option value="<?= e($mmSc['am']) ?>" <?= sel($mmScCurrent, $mmSc['am']) ?>><?= e($mmSc['am']) ?> (<?= e($mmSc['letter']) ?> · <?= e($mmSc['ages']) ?>)</option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <?php if ($mmScUnknown): ?>
+                                        <div class="mm-hint" style="color:#b45309;font-size:.72rem;margin-top:4px;">
+                                            <i class="fa-solid fa-triangle-exclamation"></i> This member holds a class/grade value, not a section. Choose the correct age group above.
+                                        </div>
+                                        <?php endif; ?>
                                     </div>
                                     <div class="mm-form-group">
-                                        <label class="mm-label">Age Group <span class="hint">(if different from section)</span></label>
+                                        <label class="mm-label">Age Group <span class="hint">(derived from section; only for legacy records)</span></label>
                                         <select name="age_group" class="mm-input">
                                             <option value="">— Same as section —</option>
                                             <?php foreach (\App\Services\MemberCategory::sections() as $hrCode => $hrSec): ?>
@@ -1594,16 +1749,16 @@ $mmRoles = [
                                 <div class="mm-photos">
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= fixPath($m['student_photo_path']) ?>" alt="Student">
-                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No Photo</span></div><?php endif; ?>
+                                            <?php if (!empty($m['student_photo_path'])): ?><img src="<?= photoSrc($m['student_photo_path'], 640) ?>"<?= photoFallbackAttrs($m['student_photo_path']) ?> alt="Student" loading="lazy" decoding="async">
+                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user"></i><span>No image is uploaded</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Student</div>
                                         <input type="file" name="student_photo" accept="image/*" class="mm-input" style="margin-top:10px;padding:8px;font-size:12px">
                                     </div>
                                     <div class="mm-photo-wrap">
                                         <div class="ph" style="cursor:default">
-                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path') ?>" alt="Guardian">
-                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No Photo</span></div><?php endif; ?>
+                                            <?php if (!empty($m['guardian_photo_path'])): ?><img src="<?= memberFileUrl($m['id'], 'guardian_photo_path', 160) ?>"<?= memberFileFallbackAttrs($m['id'], 'guardian_photo_path') ?> alt="Guardian" loading="lazy" decoding="async">
+                                            <?php else: ?><div class="ph-empty"><i class="fas fa-user-group" style="font-size:26px"></i><span>No image is uploaded</span></div><?php endif; ?>
                                         </div>
                                         <div class="lbl">Guardian</div>
                                         <input type="file" name="guardian_photo" accept="image/*" class="mm-input" style="margin-top:10px;padding:8px;font-size:12px">
@@ -1680,6 +1835,10 @@ $mmRoles = [
                     </div><!-- /edit-side -->
                 </div>
 
+                <div class="mm-progress" id="mm-progress" hidden>
+                    <div class="mm-progress-track"><div class="mm-progress-bar" id="mm-progress-bar"></div></div>
+                    <span class="mm-progress-text" id="mm-progress-text">0%</span>
+                </div>
                 <div class="mm-savebar">
                     <button type="button" class="mm-fam-btn" onclick="switchManageTab('preview')" style="padding:10px 14px"><i class="fas fa-xmark"></i> Cancel</button>
                     <div class="sec">Unsaved changes are not submitted until you save.</div>
@@ -1712,9 +1871,42 @@ $mmRoles = [
     if (typeof window.openDocFullscreen !== 'function') {
         window.openDocFullscreen = function(url){ if (url) window.open(url,'_blank','noopener'); };
     }
+    /* Archiving is irreversible from this screen, so the visible buttons take
+       two clicks and the consequence is stated on the page (mmArchiveWarn)
+       instead of in a native confirmation, which the console bans. This
+       function is only the transport; the permission check is server-side. */
     if (typeof window.archiveMember !== 'function') {
-        window.archiveMember = function(){ alert('Archive action is available inside the dashboard.'); };
+        window.archiveMember = function(id, name){
+            if (!id) { return; }
+            var f = document.createElement('form');
+            f.method = 'POST';
+            f.action = '/admin/api_members.php';
+            function hid(n, v) { var i = document.createElement('input'); i.type = 'hidden'; i.name = n; i.value = v; f.appendChild(i); }
+            hid('action', 'archive_member');
+            hid('member_id', String(id));
+            var csrf = document.querySelector('meta[name="csrf-token"]');
+            hid('csrf_token', csrf ? csrf.content : '');
+            document.body.appendChild(f);
+            f.submit();
+        };
     }
+    /* Two-click arm for the visible per-member buttons. */
+    document.querySelectorAll('.mm-archive-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            if (btn.getAttribute('data-armed') === '1') {
+                clearTimeout(btn._dt);
+                window.archiveMember(btn.getAttribute('data-archive-id'), btn.getAttribute('data-archive-name'));
+                return;
+            }
+            btn.setAttribute('data-armed', '1');
+            var orig = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-triangle-exclamation"></i> Click again to archive';
+            btn._dt = setTimeout(function () {
+                btn.setAttribute('data-armed', '');
+                btn.innerHTML = orig;
+            }, 6000);
+        });
+    });
     window.switchManageTab('preview');
 })();
 </script>

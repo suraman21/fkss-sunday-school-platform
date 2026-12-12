@@ -11,6 +11,7 @@ require_once __DIR__ . '/../acm/autoload.php';
 use SSMS\Acm\Accounts\AcmTicketService;
 use SSMS\Acm\Identity\AcmPersonService;
 use SSMS\Acm\Policy\AcmPolicy;
+use App\Services\MemberCategory;
 
 if (!function_exists('isLoggedIn') || !isLoggedIn()) {
     header('Location: index.php');
@@ -24,7 +25,7 @@ if (!in_array($role, AcmPolicy::consoleRoles(), true)) {
     exit;
 }
 
-$canCreate = AcmPolicy::can($role, 'person', 'create');
+$canView = AcmPolicy::can($role, 'person', 'view');
 $canEdit = AcmPolicy::can($role, 'person', 'edit');
 $canTicket = AcmPolicy::can($role, 'ticket', 'create');
 // S7: per-account suspend/reactivate (member/parent rows only;
@@ -40,11 +41,10 @@ $mode = 'search';
 $personId = (int)($_GET['id'] ?? 0);
 if ($personId > 0) {
     $mode = 'view';
-} elseif (!empty($_GET['new'])) {
-    $mode = 'new';
 }
 
 $results = [];
+$registerMatches = [];
 $person = null;
 $accounts = [];
 $personTickets = [];
@@ -58,6 +58,35 @@ try {
     $openCount = (int)($tickets->overviewStats($role, $actorId)['open'] ?? 0);
     if ($mode === 'search' && $q !== '') {
         $results = $persons->search($q);
+        // THE REGISTER IS THE DIRECTORY OF PEOPLE. Most members have a
+        // `members` row and no acm_persons row yet, so a search that only
+        // looks at acm_persons cannot find the person the office is holding a
+        // paper file for. This is a READ of the register, on the same screen.
+        // Nothing here writes: "Open account record" projects the person from
+        // the register (person_resolve) and opens the account side. HR remains
+        // the only writer of who exists.
+        $stmt = $pdo->prepare(
+            'SELECT m.id, m.member_code, m.student_name, m.full_name_am,'
+            . ' m.father_name, m.grandfather_name, m.baptismal_name, m.gender,'
+            . ' m.date_of_birth, m.status, m.current_section, m.age_group, m.is_teacher, m.is_staff,'
+            . ' m.phone_primary, m.phone_number, m.student_photo_path,'
+            . ' (SELECT p.id FROM acm_persons p WHERE p.member_id = m.id ORDER BY p.id ASC LIMIT 1) AS person_id'
+            . ' FROM members m'
+            . " WHERE m.status <> 'archived' AND ("
+            // One placeholder per occurrence: config.php sets
+            // ATTR_EMULATE_PREPARES false, so a reused named parameter is
+            // HY093 at runtime (pinned by test_pdo_repeated_named_placeholders).
+            . ' m.student_name LIKE :q1 OR m.full_name_am LIKE :q2 OR m.father_name LIKE :q3'
+            . ' OR m.grandfather_name LIKE :q4 OR m.member_code LIKE :q5'
+            . ' OR m.phone_number LIKE :q6 OR m.phone_primary LIKE :q7)'
+            . ' ORDER BY m.student_name ASC LIMIT 20'
+        );
+        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_substr($q, 0, 60)) . '%';
+        $stmt->execute([
+            ':q1' => $like, ':q2' => $like, ':q3' => $like, ':q4' => $like,
+            ':q5' => $like, ':q6' => $like, ':q7' => $like,
+        ]);
+        $registerMatches = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } elseif ($mode === 'view') {
         $person = $persons->find($personId);
         if ($person === null) {
@@ -65,6 +94,10 @@ try {
             echo 'Person was not found.';
             exit;
         }
+        // IDENTITY IS READ LIVE FROM THE REGISTER, not from this table.
+        // `$person` is the account anchor; `$view` is what the register says
+        // right now. See AcmPersonService::view().
+        $view = $persons->view($personId);
         $accounts = $persons->accounts($personId);
         $stmt = $pdo->prepare(
             'SELECT id, ticket_no, account_type, status, created_at FROM acm_activation_tickets'
@@ -79,7 +112,7 @@ try {
     $pageError = 'Person data is temporarily unavailable.';
 }
 
-acm_head($mode === 'view' ? 'Person' : ($mode === 'new' ? 'Register person' : 'Persons & accounts'));
+acm_head($mode === 'view' ? 'Person' : 'Persons & accounts');
 acm_chrome_open('persons', 'Persons & accounts', 'One human, independently managed accounts', $openCount);
 ?>
 <?php if ($pageError !== ''): ?>
@@ -87,26 +120,96 @@ acm_chrome_open('persons', 'Persons & accounts', 'One human, independently manag
 <?php endif; ?>
 
 <?php if ($mode === 'search'): ?>
-<form method="get" class="acm-filterbar">
-    <input class="inp" type="search" name="q" value="<?= e($q) ?>" placeholder="Name, phone, ID ref…" aria-label="Search persons" style="min-width:260px">
-    <button class="btn bo" type="submit"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
-    <?php if ($canCreate): ?>
-    <a class="btn bp" href="/admin/acm_person.php?new=1"><i class="fa-solid fa-user-plus"></i> Register person</a>
-    <?php endif; ?>
-</form>
+<div class="v2-toolbar">
+    <form method="get" class="v2-search" role="search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input type="search" name="q" value="<?= e($q) ?>"
+               placeholder="Name, phone, or ID reference…" aria-label="Search persons">
+        <button class="btn bp" type="submit">Search</button>
+        <?php if ($q !== ''): ?>
+            <a class="btn bo" href="/admin/acm_person.php">Clear</a>
+        <?php endif; ?>
+    </form>
+    <?php /* No "Register person": HR owns registration. See
+             docs/design/acm-department-boundaries.md. */ ?>
+</div>
+<?php if ($q !== '' && !empty($registerMatches)): ?>
+<div class="cd">
+    <div class="ct"><i class="fa-solid fa-book"></i> In the member register</div>
+    <p style="font-size:.74rem;color:var(--dim);margin-bottom:.6rem">
+        The register is HR's. People appear here automatically — nothing is registered
+        in this console. "Open account record" prepares the account side from what HR
+        already holds; it creates no person data and changes no register field.
+    </p>
+    <div class="tw"><table>
+        <thead><tr><th>Code</th><th>Name</th><th>Father</th><th>Section</th><th>Status</th><th>Account</th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($registerMatches as $rm): ?>
+            <?php
+            $hasPerson = !empty($rm['person_id']);
+            $roles = [];
+            if ((int)($rm['is_teacher'] ?? 0) === 1) { $roles[] = 'teacher'; }
+            if ((int)($rm['is_staff'] ?? 0) === 1) { $roles[] = 'staff'; }
+            ?>
+            <tr>
+                <td><span class="bg bg-info"><?= e((string)($rm['member_code'] ?? '—')) ?></span></td>
+                <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml(trim((string)($rm['full_name_am'] ?? $rm['student_name'] ?? '')), tgPhotoUrl($rm['student_photo_path'] ?? ''), 30) ?><span class="amharic" style="min-width:0"><?= e((string)($rm['full_name_am'] ?? $rm['student_name'] ?? '')) ?></span></span>
+                    <?php if ($roles !== []): ?>
+                        <span style="font-size:.62rem;color:var(--dim)"> · <?= e(implode(', ', $roles)) ?></span>
+                    <?php endif; ?>
+                </td>
+                <td><?= e((string)($rm['father_name'] ?? '—')) ?></td>
+                <td><?php $_sec = MemberCategory::canonicalizeSection($rm['current_section'] ?? '', $rm['age_group'] ?? ''); ?><?= e($_sec === '—' ? '—' : $_sec) ?></td>
+                <td><?= e((string)($rm['status'] ?? '—')) ?></td>
+                <td>
+                    <?php if ($hasPerson): ?>
+                        <a href="/admin/acm_person.php?id=<?= (int)$rm['person_id'] ?>">#<?= (int)$rm['person_id'] ?></a>
+                    <?php else: ?>
+                        <span style="color:var(--dim)">none yet</span>
+                    <?php endif; ?>
+                </td>
+                <td>
+                    <?php if (!$hasPerson && $canView): ?>
+                        <button class="btn bp bs" data-acm-resolve="<?= (int)$rm['id'] ?>">
+                            Open account record
+                        </button>
+                    <?php endif; ?>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table></div>
+</div>
+<?php endif; ?>
+
 <div class="cd">
     <div class="ct"><i class="fa-solid fa-users"></i> Results</div>
     <?php if ($q === ''): ?>
-    <div class="acm-empty"><i class="fa-solid fa-magnifying-glass"></i> Search by name, phone or ID reference to begin.</div>
+    <div class="v2-state">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <div class="v2-state-title">Find a person</div>
+        <p>The search covers the Amharic and English name, the father's name,
+           the phone number, and the ID document reference.</p>
+    </div>
     <?php elseif (empty($results)): ?>
-    <div class="acm-empty"><i class="fa-solid fa-user-xmark"></i> No persons match. <?= $canCreate ? 'Register one with the button above.' : '' ?></div>
+    <div class="v2-state">
+        <i class="fa-solid fa-user-xmark"></i>
+        <div class="v2-state-title">No person matches “<?= e($q) ?>”</div>
+        <p>
+            The search covers name, father's name, phone and ID reference, in
+            this console's records and in the member register. A person who is
+            not in either does not exist yet: HR registers members, and the
+            register reaches this console automatically.
+        </p>
+
+    </div>
     <?php else: ?>
     <div class="tw"><table>
         <thead><tr><th>Name</th><th>Father</th><th>Phone</th><th>Member</th><th>Guardian</th><th></th></tr></thead>
         <tbody>
         <?php foreach ($results as $row): ?>
             <tr>
-                <td><span class="amharic"><?= e((string)($row['full_name_am'] ?? '')) ?></span></td>
+                <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml((string)($row['full_name_am'] ?? $row['student_name'] ?? ''), tgPhotoUrl($row['student_photo_path'] ?? null), 30) ?><span class="amharic" style="min-width:0"><?= e((string)($row['full_name_am'] ?? '')) ?></span></span></td>
                 <td><?= e((string)($row['father_name'] ?? '—')) ?></td>
                 <td><?= e((string)($row['phone'] ?? '—')) ?></td>
                 <td><?= !empty($row['member_id']) ? '#' . (int)$row['member_id'] : '—' ?></td>
@@ -120,53 +223,110 @@ acm_chrome_open('persons', 'Persons & accounts', 'One human, independently manag
 </div>
 <?php endif; ?>
 
-<?php if ($mode === 'new'): ?>
-<div class="cd">
-    <div class="ct"><i class="fa-solid fa-user-plus"></i> Register person</div>
-    <?php if (!$canCreate): ?>
-    <div class="acm-alert warn">Only the Accounts Office can register persons.</div>
-    <?php else: ?>
-    <form id="acmPersonForm" class="acm-form" onsubmit="return false">
-        <div><label class="flbl" for="f_am">Full name — Amharic *</label><input class="inp" id="f_am" name="full_name_am" required maxlength="150"></div>
-        <div><label class="flbl" for="f_en">Full name — English</label><input class="inp" id="f_en" name="full_name_en" maxlength="150"></div>
-        <div><label class="flbl" for="f_bap">Baptismal name</label><input class="inp" id="f_bap" name="baptismal_name" maxlength="150"></div>
-        <div><label class="flbl" for="f_father">Father name</label><input class="inp" id="f_father" name="father_name" maxlength="150"></div>
-        <div><label class="flbl" for="f_gender">Gender</label><select class="inp" id="f_gender" name="gender"><option value="">—</option><option value="male">Male</option><option value="female">Female</option></select></div>
-        <div><label class="flbl" for="f_dob">Birth date (GC)</label><input class="inp" id="f_dob" name="date_of_birth" type="date"></div>
-        <div><label class="flbl" for="f_phone">Phone</label><input class="inp" id="f_phone" name="phone" maxlength="30" placeholder="09XXXXXXXX"></div>
-        <div><label class="flbl" for="f_email">Email</label><input class="inp" id="f_email" name="email" type="email" maxlength="100"></div>
-        <div><label class="flbl" for="f_doctype">ID document type</label><input class="inp" id="f_doctype" name="id_doc_type" maxlength="40" placeholder="Kebele ID / Passport / …"></div>
-        <div><label class="flbl" for="f_docref">ID document ref</label><input class="inp" id="f_docref" name="id_doc_ref" maxlength="100"></div>
-        <div><label class="flbl" for="f_member">Linked member ID (members.id)</label><input class="inp" id="f_member" name="member_id" inputmode="numeric" placeholder="optional"></div>
-        <div><label class="flbl" for="f_guardian">Linked guardian ID (guardians.id)</label><input class="inp" id="f_guardian" name="guardian_id" inputmode="numeric" placeholder="optional"></div>
-        <div class="full"><label class="flbl" for="f_notes">Notes</label><textarea class="inp" id="f_notes" name="notes" rows="2" maxlength="2000"></textarea></div>
-        <div class="acm-btn-row full"><button class="btn bp" id="acmPersonSave"><i class="fa-solid fa-floppy-disk"></i> Save person</button></div>
-    </form>
-    <?php endif; ?>
-</div>
-<?php endif; ?>
+<?php /* The register-person form is GONE, deliberately. HR is the only source
+         of truth for who exists; ACM projects the register and owns the account.
+         The console opens an account record from a register row instead.
+         See docs/design/acm-department-boundaries.md. */ ?>
 
 <?php if ($mode === 'view' && is_array($person)): ?>
+<?php
+// Everything identity-ish comes from $view, which is a live read of the
+// register. Nothing below reads a copied name, phone or section, because ACM
+// does not keep one.
+$vi = is_array($view) ? (array)$view['identity'] : [];
+$vk = is_array($view) ? (string)$view['kind'] : 'unknown';
+$vf = is_array($view) ? (array)($view['family'] ?? []) : [];
+$liveName = (string)($vi['full_name_am'] ?? $vi['display_name'] ?? '');
+$liveNameEn = (string)($vi['full_name_en'] ?? '');
+$isMember = $vk === 'member';
+?>
 <div class="acm-grid2">
     <div class="cd">
-        <div class="ct"><i class="fa-solid fa-id-card"></i> <span class="amharic"><?= e((string)($person['full_name_am'] ?? '')) ?></span></div>
+        <div class="ct"><i class="fa-solid fa-id-card"></i>
+            <span class="amharic"><?= e($liveName !== '' ? $liveName : 'Person #' . $personId) ?></span>
+            <?php if ($vk === 'guardian'): ?>
+                <span class="bg bg-p" style="margin-left:.4rem">parent</span>
+            <?php elseif ($isMember): ?>
+                <span class="bg bg-info" style="margin-left:.4rem">member</span>
+            <?php endif; ?>
+        </div>
+        <p style="font-size:.68rem;color:var(--dim);margin-bottom:.5rem">
+            Read live from the <?= $vk === 'guardian' ? 'guardian' : 'member' ?> register —
+            these fields are HR's and are not editable here.
+        </p>
         <dl class="acm-kv">
-            <dt>Name (EN)</dt><dd><?= e((string)($person['full_name_en'] ?? '—')) ?></dd>
-            <dt>Baptismal</dt><dd><?= e((string)($person['baptismal_name'] ?? '—')) ?></dd>
-            <dt>Father</dt><dd><?= e((string)($person['father_name'] ?? '—')) ?></dd>
-            <dt>Gender / DOB</dt><dd><?= e((string)($person['gender'] ?? '—')) ?> · <?= e((string)($person['date_of_birth'] ?? '—')) ?></dd>
-            <dt>Phone</dt><dd><?= e((string)($person['phone'] ?? '—')) ?></dd>
-            <dt>Email</dt><dd><?= e((string)($person['email'] ?? '—')) ?></dd>
-            <dt>ID document</dt><dd><?= e(trim((string)($person['id_doc_type'] ?? '') . ' ' . (string)($person['id_doc_ref'] ?? '')) ?: '—') ?></dd>
-            <dt>Links</dt><dd>member <?= !empty($person['member_id']) ? '#' . (int)$person['member_id'] : '—' ?> · guardian <?= !empty($person['guardian_id']) ? '#' . (int)$person['guardian_id'] : '—' ?></dd>
+            <?php if ($isMember): ?>
+            <dt>Member code</dt><dd><span class="bg bg-info"><?= e((string)($vi['member_code'] ?? '—')) ?></span></dd>
+            <dt>Name (EN)</dt><dd><?= e($liveNameEn !== '' ? $liveNameEn : '—') ?></dd>
+            <dt>Father / Grandfather</dt><dd><?= e((string)($vi['father_name'] ?? '—')) ?> · <?= e((string)($vi['grandfather_name'] ?? '—')) ?></dd>
+            <dt>Baptismal</dt><dd><?= e((string)($vi['baptismal_name'] ?? '—')) ?></dd>
+            <dt>Section · Education level</dt><dd><?php $_vsec = MemberCategory::canonicalizeSection($vi['current_section'] ?? '', $vi['age_group'] ?? ''); ?><?= e($_vsec) ?> · <?= e((string)($vi['education_level'] ?? '—')) ?></dd>
+            <dt>Gender / Age</dt><dd><?= e((string)($vi['gender'] ?? '—')) ?> · <?= e((string)($vi['age'] ?? '—')) ?></dd>
+            <dt>Status</dt><dd><?= e((string)($vi['status'] ?? '—')) ?></dd>
+            <dt>Roles</dt><dd>
+                <?php
+                $flags = [];
+                foreach (['is_teacher' => 'teacher', 'is_staff' => 'staff', 'is_committee' => 'committee', 'is_volunteer' => 'volunteer'] as $col => $lbl) {
+                    if ((int)($vi[$col] ?? 0) === 1) { $flags[] = $lbl; }
+                }
+                echo $flags === [] ? '—' : e(implode(', ', $flags));
+                ?>
+            </dd>
+            <?php else: ?>
+            <dt>Name</dt><dd><?= e($liveName !== '' ? $liveName : '—') ?></dd>
+            <dt>Source</dt><dd><?= e((string)($vi['source'] ?? '—')) ?></dd>
+            <?php endif; ?>
+            <dt>Phone</dt><dd><?= e((string)($vi['phone_primary'] ?? $vi['phone_number'] ?? '—')) ?></dd>
+            <dt>Address</dt><dd><?= e(trim(implode(' · ', array_filter([
+                (string)($vi['city'] ?? ''), (string)($vi['sub_city'] ?? ''),
+                (string)($vi['woreda'] ?? ''),
+            ]))) ?: '—') ?></dd>
         </dl>
-        <?php if (!empty($dups['same_phone']) || !empty($dups['same_name_dob'])): ?>
-        <div class="acm-alert warn" style="margin-top:.7rem"><i class="fa-solid fa-triangle-exclamation"></i> Possible duplicates:
-            <?php foreach (array_merge($dups['same_phone'], $dups['same_name_dob']) as $dd): ?>
-            <a href="/admin/acm_person.php?id=<?= (int)$dd['id'] ?>">#<?= (int)$dd['id'] ?></a>
-            <?php endforeach; ?>
+        <?php if (!empty($vf['guardians'])): ?>
+        <div style="margin-top:.6rem">
+            <div class="acm-kv-label" style="font-size:.68rem;color:var(--dim);letter-spacing:.04em">FAMILY (HR-verified links)</div>
+            <table style="width:100%;font-size:.74rem;margin-top:.3rem">
+                <?php foreach ($vf['guardians'] as $gd): ?>
+                <tr>
+                    <td><?= e((string)($gd['display_name'] ?? '')) ?></td>
+                    <td style="color:var(--dim)"><?= e((string)($gd['relation'] ?? 'other')) ?></td>
+                    <td><?= e((string)($gd['phone_primary'] ?? '—')) ?></td>
+                    <td>
+                        <?php if (!empty($gd['verified_by'])): ?>
+                            <span class="bg bg-ok">verified</span>
+                        <?php else: ?>
+                            <span class="bg bg-w">HR has not verified</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </table>
+        </div>
+        <?php elseif (!empty($vf['children'])): ?>
+        <div style="margin-top:.6rem">
+            <div style="font-size:.68rem;color:var(--dim);letter-spacing:.04em">CHILDREN (HR-verified links)</div>
+            <table style="width:100%;font-size:.74rem;margin-top:.3rem">
+                <?php foreach ($vf['children'] as $ch): ?>
+                <tr>
+                    <td><span class="bg bg-info"><?= e((string)($ch['member_code'] ?? '')) ?></span></td>
+                    <td class="amharic"><?= e((string)($ch['full_name_am'] ?? $ch['student_name'] ?? '')) ?></td>
+                    <td style="color:var(--dim)"><?php $_csec = MemberCategory::canonicalizeSection($ch['current_section'] ?? '', $ch['age_group'] ?? ''); ?><?= e($_csec) ?></td>
+                    <td>
+                        <?php if (!empty($ch['verified_by'])): ?>
+                            <span class="bg bg-ok">verified</span>
+                        <?php else: ?>
+                            <span class="bg bg-w">unverified</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </table>
         </div>
         <?php endif; ?>
+        <dl class="acm-kv" style="margin-top:.6rem">
+            <dt>ID document</dt><dd><?= e(trim((string)($person['id_doc_type'] ?? '') . ' ' . (string)($person['id_doc_ref'] ?? '')) ?: '—') ?></dd>
+            <dt>Anchor</dt><dd>person #<?= $personId ?><?= $isMember ? ' · member #' . (int)($person['member_id'] ?? 0) : ' · guardian #' . (int)($person['guardian_id'] ?? 0) ?></dd>
+        </dl>
     </div>
     <div class="cd">
         <div class="ct"><i class="fa-solid fa-key"></i> Accounts</div>
@@ -245,20 +405,21 @@ acm_chrome_open('persons', 'Persons & accounts', 'One human, independently manag
 
 <script>
 (function () {
-    var save = document.getElementById('acmPersonSave');
-    if (save) {
-        save.addEventListener('click', async function () {
-            var f = document.getElementById('acmPersonForm');
-            var fd = new FormData(f);
-            var params = {};
-            fd.forEach(function (v, k) { params[k] = v; });
-            save.disabled = true;
+    // "Open account record": project the person from the register, then open
+    // them. No identity data is sent -- only which register row is meant.
+    document.querySelectorAll('[data-acm-resolve]').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+            btn.disabled = true;
             try {
-                var d = await acmApi('person_create', params, 'POST');
+                var d = await acmApi('person_resolve',
+                    { member_id: btn.getAttribute('data-acm-resolve') }, 'POST');
                 window.location.href = '/admin/acm_person.php?id=' + d.person.id;
-            } catch (err) { acmToast(err.message || 'Save failed.', false); save.disabled = false; }
+            } catch (err) {
+                acmToast(err.message || 'Could not open the account record.', false);
+                btn.disabled = false;
+            }
         });
-    }
+    });
     document.querySelectorAll('[data-acm-lifecycle]').forEach(function (btn) {
         btn.addEventListener('click', async function () {
             var reason = document.getElementById('acmLifecycleReason');

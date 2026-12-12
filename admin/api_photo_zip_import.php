@@ -40,6 +40,11 @@ if ($operatorId <= 0) {
 $action = $_GET['action'] ?? 'upload';
 
 if ($action === 'upload') {
+    // State-changing import: require the session CSRF token.
+    if (!validateCsrf((string)($_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''))) {
+        jsonOut(['status'=>'error','message'=>'Security token expired. Please refresh and try again.'], 403);
+        exit;
+    }
     handleUpload($operatorId);
 } elseif ($action === 'recent') {
     handleRecent($operatorId);

@@ -26,7 +26,19 @@
 namespace App\Services;
 
 require_once __DIR__ . '/MemberCategory.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 require_once __DIR__ . '/DepartmentStatusService.php';
+require_once __DIR__ . '/MemberSectionPeriodService.php';
+// fetchSectionSheet() calls resolvedStatus() / isLockedForTaker() / review() and
+// reads STATUS_REVISION — all MezmurSubmissionService — on the sheet-READ path,
+// unguarded. Every current caller happened to load that class first, so the gap
+// was latent, not visible: a new entry point (script, job, route) that requires
+// only this service would fatal on the taker's first screen, which `php -l`
+// cannot catch. One-way dependency: MezmurSubmissionService does NOT require this
+// class, so there is no cycle.
+require_once __DIR__ . '/MezmurSubmissionService.php';
+// sql/109: the class-based sheet path below resolves rosters through this.
+require_once __DIR__ . '/MezmurClassService.php';
 
 final class MezmurAttendanceService
 {
@@ -106,6 +118,22 @@ final class MezmurAttendanceService
      */
     private static ?string $photoColumnCache = null;
 
+
+    /**
+     * R2 media-CDN absolute URL for a `photo_url` row value when the
+     * media storage is configured; the value untouched otherwise, so a
+     * deployment without R2 renders exactly as before. The DB keeps the
+     * relative path in every case (backfill copies bytes, never rows).
+     */
+    private static function mapPhotoUrl(?string $photoUrl): ?string
+    {
+        if ($photoUrl === null || $photoUrl === '' || preg_match('#^https?://#i', $photoUrl)) {
+            return $photoUrl;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($photoUrl);
+        return $r2 !== '' ? $r2 : $photoUrl;
+    }
+
     private static function photoSelectExpr(\mysqli $conn): string
     {
         if (self::$photoColumnCache === null) {
@@ -146,6 +174,7 @@ final class MezmurAttendanceService
                 $section = (string)$row['section'];
                 unset($row['section']);
                 $row['id'] = (int)$row['id'];
+                $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
                 $groups[$section][] = $row;
             }
         }
@@ -419,6 +448,7 @@ final class MezmurAttendanceService
         $r = $stmt->get_result();
         while ($row = $r->fetch_assoc()) {
             $row['id'] = (int)$row['id'];
+            $row['photo_url'] = self::mapPhotoUrl($row['photo_url'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();
@@ -509,7 +539,11 @@ final class MezmurAttendanceService
         }
 
         $packetStatus = MezmurSubmissionService::resolvedStatus($conn, $date, $canonical);
-        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth);
+        // Cross-axis lock (BUG-4): a locked CLASS packet for this date
+        // makes the section sheet read-only for everyone but admins.
+        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth)
+            || (!MezmurSubmissionService::staffCanOverride($auth)
+                && MezmurSubmissionService::classLockedForDate($conn, $date));
         $review = null;
         if ($packetStatus === MezmurSubmissionService::STATUS_REVISION) {
             $review = MezmurSubmissionService::review($conn, $date, $canonical);
@@ -631,6 +665,280 @@ final class MezmurAttendanceService
         self::ensureDay($conn, $date, 'rehearsal', null, null, $userId);
         self::audit($conn, $date, $userId, 'section_sheet_saved', "section=$canonical marked=" . count($submitted) . " present=$present late=$late absent=$absent excused=$excused");
         return ['marked' => count($submitted), 'present' => $present, 'late' => $late, 'absent' => $absent, 'excused' => $excused];
+    }
+
+    // ── CLASS-KEYED SHEETS (sql/109) ────────────────────────────
+    //
+    // The section sheet methods above are the legacy path. These are the
+    // workflow the department asked for: one sheet per (date, class), plus a
+    // virtual Unassigned sheet for members with no active enrolment.
+    //
+    // Everything else is deliberately identical to the section version —
+    // complete-submit validation, draft merge, the lock, the review note —
+    // because that behaviour was already correct and is covered by the
+    // smoke tests. Only the axis changed.
+
+    /**
+     * Sheet for one class on one date: class identity + members + marks +
+     * packet status + review note.
+     *
+     * $classId = 0 is the Unassigned bucket.
+     *
+     * @return array<string,mixed>
+     */
+    public static function fetchClassSheet(\mysqli $conn, string $date, int $classId, array $auth): array
+    {
+        if (!self::validDate($date)) {
+            throw new \DomainException('Invalid attendance date.');
+        }
+        $ident = MezmurClassService::identity($conn, $classId);
+        if ($ident === null) {
+            throw new \DomainException('That class does not exist or is no longer active.');
+        }
+        $year = MezmurClassService::currentYear($conn);
+        $yearId = (int)$year['id'];
+
+        $roster = MezmurClassService::roster($conn, $classId, $date);
+
+        // Backdated sheets (BUG-7): members who held an enrolment in this
+        // class during the packet's year but have since transferred show up
+        // READ-ONLY when they were actually marked that day — the reviewer
+        // (rowsForClass) already sees them, so the taker screen must not
+        // pretend they were never on the sheet. The WRITE roster
+        // (saveClassSheet) stays the active roster: two sheets must never
+        // fight over one mark.
+        $former = [];
+        if ($classId > 0) {
+            try {
+                $former = MezmurClassService::formerRoster(
+                    $conn, $classId, $yearId,
+                    array_map(static fn($m) => (int)$m['id'], $roster)
+                );
+            } catch (\Throwable $e) {
+                $former = [];
+            }
+        }
+
+        $marks = [];
+        try {
+            $ids = array_map(static fn($m) => (int)$m['id'], $roster);
+            foreach ($former as $m) {
+                $ids[] = (int)$m['id'];
+            }
+            if ($ids !== []) {
+                $marks = MezmurClassService::marksForMembers($conn, $date, $ids);
+            }
+        } catch (\Throwable $e) {
+            // Degrade to an unmarked sheet rather than a 500 (same rule as
+            // fetchSectionSheet). The submit path re-reads the roster, so an
+            // incomplete read can never be silently submitted as complete.
+            $marks = [];
+        }
+
+        // Read-only open-warning indicator per row. Never blocks.
+        $openWarnings = [];
+        if (class_exists('\\App\\Services\\AttendanceWarningService')) {
+            try {
+                $warnIds = array_map(static fn($r) => (int)($r['id'] ?? 0), $roster);
+                foreach ($former as $m) {
+                    $warnIds[] = (int)$m['id'];
+                }
+                $openWarnings = \App\Services\AttendanceWarningService::openByMembers(
+                    $conn,
+                    'mezmur',
+                    $warnIds
+                );
+            } catch (\Throwable $e) {
+                $openWarnings = [];
+            }
+        }
+
+        $members = [];
+        foreach ($roster as $m) {
+            $mark = $marks[$m['id']] ?? null;
+            $m['mark']  = $mark['status'] ?? null;
+            $m['notes'] = $mark['notes'] ?? '';
+            $m['warning'] = $openWarnings[(int)$m['id']] ?? null;
+            $members[] = $m;
+        }
+        foreach ($former as $m) {
+            // Only members actually marked that day: an unmarked former
+            // member would render as default-absent on a sheet they were
+            // never on.
+            $mark = $marks[$m['id']] ?? null;
+            if ($mark === null) {
+                continue;
+            }
+            $m['mark']  = $mark['status'] ?? null;
+            $m['notes'] = $mark['notes'] ?? '';
+            $m['warning'] = $openWarnings[(int)$m['id']] ?? null;
+            $members[] = $m;
+        }
+
+        $packetStatus = MezmurSubmissionService::classResolvedStatus($conn, $date, $classId, $yearId);
+        // Cross-axis lock (BUG-4): a locked LEGACY section packet for this
+        // date makes the class sheet read-only for everyone but admins.
+        $locked = MezmurSubmissionService::isLockedForTaker($packetStatus, $auth)
+            || (!MezmurSubmissionService::staffCanOverride($auth)
+                && MezmurSubmissionService::sectionLockedForDate($conn, $date));
+        $review = null;
+        if ($packetStatus === MezmurSubmissionService::STATUS_REVISION) {
+            $review = MezmurSubmissionService::classReview($conn, $date, $classId, $yearId);
+        }
+
+        return [
+            'date'              => $date,
+            'class_id'          => $ident['class_id'],
+            'class_name'        => $ident['class_name'],
+            'class_code'        => $ident['class_code'],
+            'section'           => $ident['section'],
+            'is_unassigned'     => $ident['is_unassigned'],
+            'academic_year_id'  => $yearId,
+            'academic_year'     => $year['year_name'],
+            'members'           => $members,
+            'count'             => count($members),
+            'submission_status' => $packetStatus,
+            'locked'            => $locked,
+            'review_notes'      => $review['review_notes'] ?? null,
+            'reviewed_at'       => $review['reviewed_at'] ?? null,
+            'reviewer_name'     => $review['reviewer_name'] ?? null,
+        ];
+    }
+
+    /**
+     * Save one class's sheet.
+     *
+     * Same contract as saveSectionSheet():
+     *   $requireComplete = true  → submitted set must equal the whole class
+     *                              roster, and the save REPLACES the class's
+     *                              marks for that date.
+     *   $requireComplete = false → partial draft, upsert only, never deletes.
+     *
+     * The roster is RE-READ here, so a member moved between classes while the
+     * taker was marking makes the save fail loudly instead of writing a mark
+     * onto a sheet they no longer belong to.
+     *
+     * Deletion is scoped by MEMBER ID, not by section/class expression: the
+     * marks table has no class column, so "this class's rows" means "rows
+     * belonging to the members on this class roster".
+     *
+     * @param list<array{member_id:int|string,status:string,notes?:string}> $records
+     * @return array{marked:int,present:int,late:int,absent:int,excused:int}
+     */
+    public static function saveClassSheet(
+        \mysqli $conn,
+        string $date,
+        int $classId,
+        array $records,
+        int $userId,
+        bool $ownTransaction = true,
+        bool $requireComplete = true
+    ): array {
+        if (!self::validDate($date)) {
+            throw new \DomainException('Invalid attendance date.');
+        }
+        if ($date > date('Y-m-d')) {
+            throw new \DomainException('Attendance cannot be recorded for a future date.');
+        }
+        $ident = MezmurClassService::identity($conn, $classId);
+        if ($ident === null) {
+            throw new \DomainException('That class does not exist or is no longer active.');
+        }
+
+        $roster = array_map(
+            static fn($m) => (int)$m['id'],
+            MezmurClassService::roster($conn, $classId, $date)
+        );
+
+        $submitted = [];
+        $notesByMember = [];
+        foreach ($records as $rec) {
+            $mid = (int)($rec['member_id'] ?? 0);
+            $status = (string)($rec['status'] ?? '');
+            if ($mid <= 0 || !in_array($status, self::STATUSES, true)) {
+                throw new \DomainException('Sheet contains an invalid record.');
+            }
+            if (isset($submitted[$mid])) {
+                throw new \DomainException('Duplicate member in sheet.');
+            }
+            $submitted[$mid] = $status;
+            $note = trim((string)($rec['notes'] ?? $rec['note'] ?? ''));
+            if ($note !== '') {
+                $notesByMember[$mid] = mb_substr($note, 0, 500);
+            }
+        }
+
+        // A member who is not on this class roster is always a mismatch.
+        if (array_diff(array_keys($submitted), $roster) !== []) {
+            throw new \DomainException('Some members are not on this class roster. Reload and try again.');
+        }
+        // A complete submit must cover the whole class.
+        if ($requireComplete
+            && (count($submitted) !== count($roster) || array_diff($roster, array_keys($submitted)) !== [])) {
+            throw new \DomainException('The sheet is out of date with the current roster. Reload and try again.');
+        }
+
+        $present = $late = $absent = $excused = 0;
+        foreach ($submitted as $status) {
+            if ($status === 'present') $present++;
+            elseif ($status === 'late') $late++;
+            elseif ($status === 'excused') $excused++;
+            else $absent++;
+        }
+
+        if ($ownTransaction) {
+            $conn->begin_transaction();
+        }
+        try {
+            if ($requireComplete) {
+                // Complete sheet = the authority for THIS class on THIS date.
+                // Scoped by member id: the marks table keys on member + date.
+                if ($roster !== []) {
+                    $placeholders = implode(',', array_fill(0, count($roster), '?'));
+                    $types = 's' . str_repeat('i', count($roster));
+                    $params = array_merge([$date], $roster);
+                    $del = $conn->prepare(
+                        "DELETE FROM mezmur_attendance
+                          WHERE attendance_date = ? AND member_id IN ($placeholders)"
+                    );
+                    if ($del) {
+                        $del->bind_param($types, ...$params);
+                        $del->execute();
+                        $del->close();
+                    }
+                }
+                self::insertRows($conn, $date, $submitted, $notesByMember, $userId);
+            } else {
+                self::upsertRows($conn, $date, $submitted, $notesByMember, $userId);
+            }
+            if ($ownTransaction) {
+                $conn->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($ownTransaction) {
+                $conn->rollback();
+            }
+            throw $e;
+        }
+
+        self::ensureDay($conn, $date, 'rehearsal', null, null, $userId);
+        $label = $ident['is_unassigned'] ? MezmurClassService::unassignedLabel() : $ident['class_name'];
+        self::audit(
+            $conn,
+            $date,
+            $userId,
+            'class_sheet_saved',
+            'class=' . $label . ' marked=' . count($submitted)
+            . " present=$present late=$late absent=$absent excused=$excused"
+        );
+        return ['marked' => count($submitted), 'present' => $present, 'late' => $late, 'absent' => $absent, 'excused' => $excused];
+    }
+
+
+    /** Classes for the [Class ▾] picker (includes the Unassigned bucket). */
+    public static function classListWithCounts(\mysqli $conn): array
+    {
+        return MezmurClassService::classListWithCounts($conn);
     }
 
     // ── analytics (server-side aggregation) ─────────────────────
@@ -757,6 +1065,7 @@ final class MezmurAttendanceService
             foreach (['id', 'sessions_held', 'present', 'late', 'absent', 'attended'] as $k) $r[$k] = (int)$r[$k];
             $r['rate'] = $r['rate'] !== null ? (float)$r['rate'] : null;
             $r['absent_rate'] = ($r['sessions_held'] > 0) ? round($r['absent'] * 100.0 / $r['sessions_held'], 1) : null;
+            $r['photo_url'] = self::mapPhotoUrl($r['photo_url'] ?? null);
             $items[] = $r;
         }
         $stmt->close();
@@ -779,7 +1088,14 @@ final class MezmurAttendanceService
         $held = self::daysHeld($conn, $w, $programType);
 
         [$pJoin, $pType] = self::programJoinFilter($programType);
-        $secExpr = MemberCategory::sqlSectionExpr('m', 'current_section', 'age_group');
+
+        // Point-in-time section: attribute each mark to the section the
+        // member was in ON THE MARK'S DATE, not to whichever section they
+        // hold today. Without this, moving a member re-writes last term's
+        // figures for the section they left (sql/108).
+        $pointInTime = MemberSectionPeriodService::sectionOnDateSql($conn, 'a.member_id', 'a.attendance_date');
+        $current     = MemberCategory::sqlSectionExpr('m', 'current_section', 'age_group');
+        $secExpr = $pointInTime !== '' ? $pointInTime : $current;
 
         $sql = "
             SELECT $secExpr AS section,

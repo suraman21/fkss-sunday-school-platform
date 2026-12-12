@@ -6,13 +6,14 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from test_attendance_phase1 import BASE, _live_ready, db, mobile_token
+from test_attendance_phase1 import BASE, _live_ready, db, mobile_token, reset_rate_buckets
 
 
 @unittest.skipUnless(os.environ.get('SSMS_AUDIT_TESTING') == '1' and _live_ready(),
                      'Explicit disposable live-guard world required')
 class AttendanceWriteContextLiveTests(unittest.TestCase):
     def setUp(self):
+        reset_rate_buckets()  # 429s from accumulated suite traffic are not this contract
         self.assertIn(urllib.parse.urlparse(BASE).hostname, ('localhost', '127.0.0.1'))
         self.token = mobile_token('teacher')
         self.path = '/api/v1/attendance/write-context?class_id=1&date=2026-11-05'

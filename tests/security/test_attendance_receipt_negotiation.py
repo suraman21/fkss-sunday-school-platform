@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from test_attendance_phase1 import BASE, _live_ready, db, mobile_token
+from test_attendance_phase1 import BASE, _live_ready, db, mobile_token, reset_rate_buckets
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,6 +29,7 @@ def test_negative_receipt_contract_is_before_body_claim_replay_and_mutations():
                      'Explicit disposable live-guard world required')
 class AttendanceReceiptNegotiationLiveTests(unittest.TestCase):
     def setUp(self):
+        reset_rate_buckets()  # 429s from accumulated suite traffic are not this contract
         self.assertIn(urllib.parse.urlparse(BASE).hostname, ('localhost', '127.0.0.1'))
         self.day = (date.today() - timedelta(days=12)).isoformat()
         self.scope = f"class_id=1 AND attendance_date='{self.day}'"

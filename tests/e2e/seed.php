@@ -159,9 +159,14 @@ $names = [
     ['እስራኤል', 'ደስታ', 'male', null],
     ['ራሄል', 'በዘው', 'female',  null],
 ];
+// registration_type and membership_tier are set EXPLICITLY: the column
+// defaults (waiting + permanent) are the legacy split that promotion
+// consistency (b047febb, 2026-11-18) rejects on every edit-form save.
+// These fixtures are enrolled, graded students: direct + permanent is the
+// coherent shape and keeps them ID-card eligible (H4 clause).
 $stmtM = $conn->prepare(
-    "INSERT INTO members (id, member_code, full_name_am, student_name, father_name, gender, status, member_type, age_group, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'active', 'regular', '7_13', NOW())");
+    "INSERT INTO members (id, member_code, full_name_am, student_name, father_name, gender, status, member_type, age_group, registration_type, membership_tier, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'active', 'regular', '7_13', 'direct', 'permanent', NOW())");
 $stmtE = $conn->prepare(
     "INSERT INTO class_enrollments (member_id, class_id, academic_year_id, status, enrolled_at)
      VALUES (?, ?, ?, 'active', CURDATE())");

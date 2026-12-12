@@ -168,7 +168,7 @@ class EduUiUxTests(unittest.TestCase):
         expected = {
             "#teacherBody": {2: "Username", 3: "Email", 4: "Member Link",
                              5: "Assignments", 6: "Status"},
-            "#classBody": {3: "Name (English)", 4: "Code", 5: "Section / Age",
+            "#classBody": {3: "Name (English)", 4: "Code", 5: "Age Group",
                            6: "Students", 7: "Status"},
             "#sec-subjects .dt": {2: "Subject (English)", 3: "Code", 4: "Classes"},
             "#yearBody": {2: "EC Year", 3: "GC Year", 4: "Start", 5: "End",
@@ -202,7 +202,7 @@ class EduUiUxTests(unittest.TestCase):
             "teacherBody": ["Teacher", "Username", "Email", "Member Link",
                             "Assignments", "Status", "Actions"],
             "classBody": ["Order", "Name (Amharic)", "Name (English)", "Code",
-                          "Section / Age", "Students", "Status", "Actions"],
+                          "Age Group", "Students", "Status", "Actions"],
             "yearBody": ["Year Name", "EC Year", "GC Year", "Start", "End",
                          "Semesters", "Current", "Actions"],
             "rcTableBody": ["Rank", "Student", "Code", "Obtained", "Average",

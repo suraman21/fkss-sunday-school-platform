@@ -34,6 +34,13 @@ Options -Indexes -MultiViews
     Deny from all
 </FilesMatch>
 
+# Logs and env files are never web content: error.log carries paths and
+# exception messages from reportInternalError().
+<FilesMatch "(^\.env|\.log$)">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule ^admin/migrations/ - [F,L]

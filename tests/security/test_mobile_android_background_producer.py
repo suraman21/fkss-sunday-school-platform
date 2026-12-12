@@ -295,6 +295,12 @@ class AndroidBackgroundProducerSource(unittest.TestCase):
                 "WAKE_LOCK",
                 "FOREGROUND_SERVICE",
                 "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                # P7 photo sync (.PhotoSyncForegroundService, foregroundServiceType
+                # "dataSync") requires this on Android 14+ (API 34): a dataSync
+                # foreground service cannot start without it. Added deliberately
+                # with the service; the audit forbids below stay enforced by the
+                # exact-set match.
+                "FOREGROUND_SERVICE_DATA_SYNC",
                 "POST_NOTIFICATIONS",
                 "CAMERA",
                 "USE_BIOMETRIC",

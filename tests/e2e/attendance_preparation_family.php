@@ -9,6 +9,13 @@ $conn = new mysqli($socket ? 'localhost' : '127.0.0.1', 'ssms', 'ssms', 'ssms_co
 $conn->set_charset('utf8mb4');
 define('JWT_SECRET', 'synthetic-preparation-family-key-not-for-deployment');
 require_once __DIR__ . '/../../api/v1/core/auth.php';
+// The login route consumes the real per-account throttle (added with the
+// password-floor-to-6 change). Production loads it through core/middleware.php,
+// which this harness must NOT load (it re-declares isApiRateLimited and friends).
+// Load the two service classes for real and stub only the factory that needs
+// the request-scoped $pdo/ROOT_PATH, matching this harness's adapter policy.
+require_once __DIR__ . '/../../admin/backend/services/SecurityRateLimiter.php';
+require_once __DIR__ . '/../../admin/backend/services/LoginThrottle.php';
 use App\Services\RefreshTokenService as R;
 class FamilyFixtureResponse extends RuntimeException {
     public function __construct(public int $status, public array $body) { parent::__construct('Synthetic response adapter', $status); }
@@ -20,6 +27,15 @@ function ok($data = [], $message = null): never { throw new FamilyFixtureRespons
 function getBody(): array { return $GLOBALS['familyFixtureBody']; }
 function isApiRateLimited($bucket, $limit): bool { return false; }
 function logApiAction(...$args): void {}
+function apiSecurityRateLimiter(): \App\Services\SecurityRateLimiter {
+    static $limiter = null;
+    if (!$limiter instanceof \App\Services\SecurityRateLimiter) {
+        $dir = sys_get_temp_dir() . '/ssms-family-throttle-' . getmypid();
+        if (!is_dir($dir)) { @mkdir($dir, 0777, true); }
+        $limiter = new \App\Services\SecurityRateLimiter(null, $dir);
+    }
+    return $limiter;
+}
 function familyRoute(string $action, array $input): FamilyFixtureResponse {
     global $conn;
     $GLOBALS['familyFixtureBody'] = $input; $ROUTE = ['id'=>$action]; $method = 'POST';

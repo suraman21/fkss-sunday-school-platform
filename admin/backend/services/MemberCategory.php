@@ -288,7 +288,7 @@ final class MemberCategory
      * Generates a SQL CASE expression to evaluate the canonical section
      * name from table columns (evaluating section aliases first, then age_group fallback).
      */
-    public static function sqlSectionExpr(string $tableAlias = 'm', string $column = 'current_section', string $ageGroupCol = 'age_group'): string
+    public static function sqlSectionExpr(string $tableAlias = 'm', string $column = 'current_section', string $ageGroupCol = 'age_group', bool $withSentinel = true): string
     {
         $col = $tableAlias !== '' ? "`$tableAlias`.`$column`" : "`$column`";
         $ag  = $tableAlias !== '' ? "`$tableAlias`.`$ageGroupCol`" : "`$ageGroupCol`";
@@ -299,8 +299,8 @@ final class MemberCategory
             WHEN $ag = '7_13' THEN 'ህጻናት'
             WHEN $ag = '14_17' THEN 'ማዕከላዊያን'
             WHEN $ag IN ('18_plus', '18+') THEN 'ወጣቶች'
-            WHEN NULLIF(TRIM($col), '') IS NOT NULL AND NULLIF(TRIM($col), '') != '—' THEN TRIM($col)
-            ELSE '—'
+            WHEN NULLIF(TRIM($col), '') IS NOT NULL AND NULLIF(TRIM($col), '') NOT IN ('—', '–', '-') THEN TRIM($col)
+            ELSE " . ($withSentinel ? "'—'" : 'NULL') . "
         END";
     }
 }

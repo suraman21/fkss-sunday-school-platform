@@ -1,6 +1,6 @@
 {
     "require": {
-        "phpoffice/phpspreadsheet": "^5.9",
+        "phpoffice/phpspreadsheet": "^5.10",
         "edgaras/strsim": "^1.2",
         "openspout/openspout": "^4",
         "ext-openssl": "*",

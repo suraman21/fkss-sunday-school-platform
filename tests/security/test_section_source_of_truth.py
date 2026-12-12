@@ -53,7 +53,12 @@ class SectionSourceOfTruthTests(unittest.TestCase):
     def test_class_modal_has_one_section_age_select(self):
         self.assertIn('id="classAge"', self.edu)
         self.assertNotIn('id="classSection"', self.edu, "old separate Section select still present")
-        self.assertRegex(self.edu, r'Section / Age Group')
+        # Renamed 2026-12: a class carries an AGE GROUP, not a "section".
+        # "Section" is the Mezmur/age-group concept; classes are the
+        # Education department's own axis and must not be called sections.
+        self.assertRegex(self.edu, r'\bAge Group\b')
+        self.assertNotIn('Section / Age Group', self.edu,
+                         "a class must never be labelled a section")
         # options rendered from the source of truth, not hand-typed
         self.assertRegex(self.edu, r"MemberCategory::sections\(\)")
         self.assertNotIn('<option value="ሰበከላ">', self.edu)

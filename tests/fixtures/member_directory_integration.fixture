@@ -180,7 +180,12 @@ foreach ($idCards['members'] as $member) {
     if ((int)$member['id'] % 4 !== 0) {
         throw new RuntimeException('ID-card directory included a non-active member.');
     }
-    if ((int)$member['id'] % 3 === 0 && (int)$member['id'] % 5 !== 0) {
+    // Eligibility is the H4 rule, kept in sync with generate_id_card.php and
+    // MemberDirectoryService: registration_type IN ('direct','transfer') OR
+    // member_type = 'honorary' OR membership_tier = 'permanent'. The seed makes
+    // a member ineligible only when ALL three fail: waiting (id%3==0), not
+    // honorary (id%5!=0) and not permanent (id%2!=0).
+    if ((int)$member['id'] % 3 === 0 && (int)$member['id'] % 5 !== 0 && (int)$member['id'] % 2 !== 0) {
         throw new RuntimeException('ID-card directory included an ineligible member.');
     }
 }

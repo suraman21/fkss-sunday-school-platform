@@ -30,7 +30,7 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-from test_attendance_phase1 import BASE, USERS, WebSession, db, _live_ready, mobile, mobile_token  # noqa: E402
+from test_attendance_phase1 import BASE, USERS, WebSession, db, _live_ready, mobile, mobile_token, reset_rate_buckets  # noqa: E402
 from attendance_test_dates import recent  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,6 +187,11 @@ class Phase6LiveGuards(unittest.TestCase):
     DATE = recent(32)
     MEMBERS = (900000, 900001, 900002, 900006)
     _sessions: dict = {}
+
+    def setUp(self):
+        # 429s from accumulated suite traffic are not this contract; start
+        # every test with clean limiter buckets in the disposable world.
+        reset_rate_buckets()
 
     @classmethod
     def _clean(cls):

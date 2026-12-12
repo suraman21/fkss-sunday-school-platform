@@ -21,7 +21,7 @@ require_once __DIR__ . '/../../config.php';
 
 $pageTitle  = 'Mezmur Department';
 $pageScript = 'mezmur';
-$pageScripts = ['mezmur_player'];
+$pageScripts = ['mezmur_player', 'section_roster_loader'];
 $bodyClass  = 'page-mezmur';
 
 // Only mezmur staff and admins may open the mezmur dashboard.
@@ -51,6 +51,7 @@ ob_start();
                 <li><button class="school-nav-link" data-section="library"><i class="fa-solid fa-book-open"></i> Hymn Library</button></li>
                 <li><button class="school-nav-link" data-section="catalog"><i class="fa-solid fa-tags"></i> Catalog</button></li>
                 <li><button class="school-nav-link" data-section="attendance"><i class="fa-solid fa-inbox"></i> Submissions</button></li>
+                <li><button class="school-nav-link" data-section="roster"><i class="fa-solid fa-users-gear"></i> Section Roster</button></li>
                 <li><button class="school-nav-link" data-section="analytics"><i class="fa-solid fa-chart-column"></i> Analytics</button></li>
                 <li><button class="school-nav-link" data-section="takers"><i class="fa-solid fa-user-shield"></i> Attendance Takers</button></li>
                 <li><button class="school-nav-link" data-comm-open="inbox"><i class="fa-solid fa-comments"></i> Communication</button></li>
@@ -368,9 +369,9 @@ ob_start();
                             <div class="page-head-sub">Drafts are still being worked on. Submitted means the taker finished.</div>
                         </div>
                         <div class="page-head-actions">
-                            <label class="school-label visually-hidden" for="mzSubSection">Section</label>
-                            <select id="mzSubSection" class="school-input" aria-label="Filter by section" onchange="Mezmur.loadSubmissions()">
-                                <option value="">All sections</option>
+                            <label class="school-label visually-hidden" for="mzSubClass">Class</label>
+                            <select id="mzSubClass" class="school-input" aria-label="Filter by class" onchange="Mezmur.loadSubmissions()">
+                                <option value="">All classes</option>
                             </select>
                             <label class="school-label visually-hidden" for="mzSubFrom">From date</label>
                             <input id="mzSubFrom" class="school-input" type="date" aria-label="From date" onchange="Mezmur.loadSubmissions()">
@@ -400,7 +401,7 @@ ob_start();
                             <thead>
                                 <tr>
                                     <th>Date</th>
-                                    <th>Section</th>
+                                    <th>Class</th>
                                     <th>Taker</th>
                                     <th>Members</th>
                                     <th>Result</th>
@@ -433,10 +434,22 @@ ob_start();
                             <div class="page-head-sub" id="mzSheetMeta"></div>
                         </div>
                         <div class="page-head-actions">
-                            <select id="mzViewSection" class="school-input mz-view-select" aria-label="Section">
-                                <option value="">Select section…</option>
+                            <!-- Class-first (sql/109). The Unassigned bucket is a
+                                 real option here but never a classes row: it is
+                                 computed by the server, so a member with no class
+                                 still has a sheet to be inspected on. -->
+                            <select id="mzViewClass" class="school-input mz-view-select" aria-label="Class">
+                                <option value="">Select class…</option>
                             </select>
                             <button class="btn-secondary" onclick="Mezmur.viewSheet()"><i class="fa-solid fa-eye"></i> View</button>
+                            <!-- Legacy: section-era packets hold no class id and
+                                 cannot be re-derived (class_enrollments is
+                                 current-state only). They stay readable as the
+                                 history they are, in their own view. -->
+                            <select id="mzViewLegacySection" class="school-input mz-view-select" aria-label="Section (legacy history)" title="Attendance recorded before classes — kept as history, never rewritten">
+                                <option value="">Section history (legacy)…</option>
+                            </select>
+                            <button class="btn-secondary" onclick="Mezmur.viewLegacySheet()"><i class="fa-solid fa-archive"></i> View history</button>
                             <button class="btn-secondary" onclick="window.print()"><i class="fa-solid fa-print"></i> Print</button>
                             <button class="btn-secondary" onclick="Mezmur.closeSheet()"><i class="fa-solid fa-arrow-left"></i> Back</button>
                         </div>
@@ -459,6 +472,29 @@ ob_start();
             </section>
 
             <!-- ═══ ANALYTICS SECTION ═══ -->
+            <!-- ════════════════════════════════════════════════════════
+                 SECTION ROSTER — the SHARED roster, not a Mezmur copy.
+                 The sections are the Sunday school's global age buckets
+                 (ህጻናት / ማዕከላዊያን / ወጣቶች), so this board and the HR and
+                 Information dashboards' boards are the same feature over
+                 the same rows. A move made here is visible there instantly.
+
+                 Renderer: admin/js/section_roster.js (FKSSSectionRoster)
+                 Endpoint: admin/api_section_roster.php?dept=mezmur
+            ════════════════════════════════════════════════════════ -->
+            <section id="section-roster" class="school-section" data-section="roster">
+                <div class="page-head">
+                    <div>
+                        <h2><i class="fa-solid fa-users-gear"></i> Section Roster</h2>
+                        <div class="page-head-sub">
+                            Pick members, then move them to another section — or unassign them.
+                            Changes are audited. The same roster is used by HR and Information.
+                        </div>
+                    </div>
+                </div>
+                <div id="fkssSectionRosterHost"></div>
+            </section>
+
             <section id="section-analytics" class="school-section" data-section="analytics">
 
                 <div class="page-head">
@@ -860,8 +896,8 @@ ob_start();
             <input id="mzTkUser" class="school-input" maxlength="50" autocomplete="off">
         </div>
         <div class="school-form-group">
-            <label class="school-label" for="mzTkPass">Password * <span class="text-dim">(12+ characters)</span></label>
-            <input id="mzTkPass" class="school-input" type="password" minlength="12" maxlength="72" autocomplete="new-password">
+            <label class="school-label" for="mzTkPass">Password * <span class="text-dim">(6+ characters)</span></label>
+            <input id="mzTkPass" class="school-input" type="password" minlength="6" maxlength="72" autocomplete="new-password">
         </div>
         <div class="school-error-msg is-hidden" id="mzTkError" role="alert"></div>
         <button class="btn-primary btn-block" id="mzTkSaveBtn" onclick="Mezmur.createTaker()"><i class="fa-solid fa-save"></i> Create Account</button>
@@ -987,6 +1023,7 @@ ob_start();
         <button class="school-bottom-nav-btn" data-section="attendance" aria-label="Attendance"><i class="fa-solid fa-calendar-check"></i><span>Attend</span></button>
         <button class="school-bottom-nav-btn" data-section="analytics" aria-label="Analytics"><i class="fa-solid fa-chart-column"></i><span>Analyze</span></button>
         <button class="school-bottom-nav-btn" data-section="takers" aria-label="Attendance takers"><i class="fa-solid fa-user-shield"></i><span>Takers</span></button>
+        <button class="school-bottom-nav-btn" data-section="roster" aria-label="Section roster"><i class="fa-solid fa-users-gear"></i><span>Roster</span></button>
         <a class="school-bottom-account-link" href="<?= e(ssms_app_url('admin/account.php')) ?>" aria-label="My profile"><i class="fa-solid fa-user"></i><span>Profile</span></a>
     </div>
 </nav>

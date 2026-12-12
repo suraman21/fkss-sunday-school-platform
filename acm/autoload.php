@@ -46,8 +46,15 @@ if (!defined('SSMS_ACM_AUTOLOAD')) {
     require_once __DIR__ . '/src/Policy/AcmPolicy.php';
     require_once __DIR__ . '/src/Policy/PolicyAuthorizer.php';
     require_once __DIR__ . '/src/Identity/AcmPersonService.php';
+    // S12: Amharic homophone folding + grapheme distance. Before
+    // AcmPersonService uses it, because PersonService will delegate
+    // name comparison here (see the S12 design note).
+    require_once __DIR__ . '/src/Identity/AmharicNameMatcher.php';
     // S3 activation ceremony.
     require_once __DIR__ . '/src/Activation/CodeAlphabet.php';
+    // S12: six-digit activation codes. The pair above still governs
+    // device_add and reset.
+    require_once __DIR__ . '/src/Activation/Otp.php';
     require_once __DIR__ . '/src/Activation/ActivationException.php';
     require_once __DIR__ . '/src/Activation/IdempotencyStore.php';
     require_once __DIR__ . '/src/Accounts/AccountProvisioner.php';
@@ -62,4 +69,15 @@ if (!defined('SSMS_ACM_AUTOLOAD')) {
     require_once __DIR__ . '/src/Office/AcmOfficeService.php';
     // S10 staff enrollment request queue.
     require_once __DIR__ . '/src/Enrollment/StaffEnrollmentRequestService.php';
+    // S11 self-service activation requests. Order matters: the
+    // request service names AcmPersonService (it derives a person row for a
+    // verified claim, so activation works for the whole register rather than
+    // only for members somebody registered by hand); the decision service
+    // names AcmTicketService and AcmPersonService, which are already loaded
+    // above; the directory is standalone.
+    require_once __DIR__ . '/src/Requests/AuthenticatorDirectory.php';
+    require_once __DIR__ . '/src/Requests/AcmActivationRequestService.php';
+    require_once __DIR__ . '/src/Requests/AcmClaimRefused.php';
+    require_once __DIR__ . '/src/Requests/AcmActivationDetector.php';
+    require_once __DIR__ . '/src/Requests/AcmRequestDecisionService.php';
 }

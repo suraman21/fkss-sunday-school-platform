@@ -15,6 +15,7 @@
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/access_control.php';
 require_once __DIR__ . '/backend/services/MemberFileService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 
 if (session_status() === PHP_SESSION_NONE) @session_start();
 // access_control.php auto-runs auth + role gating on include.
@@ -51,7 +52,14 @@ if ($action === 'list-pending') {
 }
 
 if ($action === 'decide' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-    $body = json_decode(file_get_contents('php://input'), true);
+    $rawBody = (string)file_get_contents('php://input');
+    $body = json_decode($rawBody, true);
+    $csrfToken = (string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? (is_array($body) ? ($body['csrf_token'] ?? '') : ''));
+    if (!validateCsrf($csrfToken)) {
+        http_response_code(403);
+        echo json_encode(['status' => 'error', 'message' => 'Security token expired. Please refresh and try again.']);
+        exit;
+    }
     if (!is_array($body)) {
         http_response_code(400);
         echo json_encode(['status' => 'error', 'message' => 'Invalid JSON body.']);
@@ -111,6 +119,17 @@ function pendingCandidates(mysqli $conn): array {
     $res = $conn->query($sql);
     $items = [];
     while ($res && ($row = $res->fetch_assoc())) {
+        // Photo-review cards are ~120px; the @640 ladder step keeps faces
+        // sharp at any DPR for a fraction of the original bytes.
+        $photoR2 = \App\Services\MemberPhotoMediaService::publicUrlSized((string)($row['stored_path'] ?? ''), 640);
+        $currentR2 = $row['current_path']
+            ? \App\Services\MemberPhotoMediaService::publicUrlSized((string)$row['current_path'], 640)
+            : '';
+        // Originals (never ladder steps) for the thumb's onerror retry.
+        $photoOriginal = photoCandidateOriginalUrl((string)($row['stored_path'] ?? ''));
+        $currentOriginal = $row['current_path']
+            ? photoCandidateOriginalUrl((string)$row['current_path'])
+            : null;
         $items[] = [
             'id' => (int)$row['id'],
             'member_id' => (int)$row['member_id'],
@@ -118,7 +137,8 @@ function pendingCandidates(mysqli $conn): array {
             'member_code' => $row['member_code'] ?? '',
             'father_name' => $row['father_name'] ?? '',
             'field' => $row['field'],
-            'path' => '/' . ltrim((string)$row['stored_path'], '/'),
+            'path' => $photoR2 !== '' ? $photoR2 : '/' . ltrim((string)$row['stored_path'], '/'),
+            'path_original' => $photoOriginal,
             'mime' => $row['mime'],
             'byte_size' => (int)$row['byte_size'],
             'width' => (int)$row['width'],
@@ -126,12 +146,32 @@ function pendingCandidates(mysqli $conn): array {
             'taken_at' => $row['taken_at'],
             'operator_admin_id' => (int)$row['operator_admin_id'],
             'operator_name' => $row['operator_name'] ?: $row['operator_username'] ?: ('Admin #' . (int)$row['operator_admin_id']),
-            'current_path' => $row['current_path'] ? '/' . ltrim((string)$row['current_path'], '/') : null,
+            'current_path' => $row['current_path']
+                ? ($currentR2 !== '' ? $currentR2 : '/' . ltrim((string)$row['current_path'], '/'))
+                : null,
+            'current_original' => $currentOriginal,
             'current_taken_at' => $row['current_taken_at'],
             'has_current' => !empty($row['current_id']),
         ];
     }
     return $items;
+}
+
+function photoCandidateOriginalUrl(string $stored): string
+{
+    $stored = trim($stored);
+    if ($stored === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $stored)) {
+        return $stored;
+    }
+    $r2 = \App\Services\MemberPhotoMediaService::publicUrl($stored);
+    if ($r2 !== '') {
+        return $r2;
+    }
+    $p = ltrim($stored, '/');
+    return strpos($p, 'uploads/') === 0 ? '/admin/' . $p : '/' . $p;
 }
 
 function decideCandidate(mysqli $conn, int $candidateId, string $decision, int $adminId): array {

@@ -73,6 +73,41 @@ class AcmTicketService
         }
         $memberId = $this->toNullInt($data['member_id'] ?? $person['member_id']);
         $guardianId = $this->toNullInt($data['guardian_id'] ?? $person['guardian_id']);
+
+        // Link integrity: a ticket may restate the person's link or fill in
+        // one the person lacks, but it must never CONTRADICT it.
+        //
+        // Why this matters: acm_persons.guardian_id is the ONLY column the
+        // parent authorization resolver reads (apiParentGuardianId() in
+        // api/v1/core/acl.php). Provisioning never copies the ticket's
+        // guardian_id anywhere — AccountProvisioner::provision() reads
+        // users.member_id from the ticket but takes the authorization link
+        // from acm_persons. So a ticket naming guardian B for a person bound
+        // to guardian A records a mismatch that nothing repairs and nothing
+        // reports: the ticket, the evidence packet and the console review
+        // screen all display guardian B, while the account will only ever be
+        // able to see guardian A's children.
+        //
+        // AcmPersonService::update() deliberately cannot change member_id or
+        // guardian_id, so the person's link is immutable after creation —
+        // which makes this the single point where the two can diverge.
+        $personMember = $this->toNullInt($person['member_id'] ?? null);
+        if ($memberId !== null && $personMember !== null && $memberId !== $personMember) {
+            throw new InvalidArgumentException(
+                'This person is linked to member #' . $personMember
+                . ' but the ticket names member #' . $memberId
+                . '. Correct the person record instead of the ticket.'
+            );
+        }
+        $personGuardian = $this->toNullInt($person['guardian_id'] ?? null);
+        if ($guardianId !== null && $personGuardian !== null && $guardianId !== $personGuardian) {
+            throw new InvalidArgumentException(
+                'This person is linked to guardian #' . $personGuardian
+                . ' but the ticket names guardian #' . $guardianId
+                . '. Correct the person record instead of the ticket.'
+            );
+        }
+
         if ($accountType === 'member' && $memberId === null) {
             throw new InvalidArgumentException('A member account needs a linked member record.');
         }
@@ -99,7 +134,20 @@ class AcmTicketService
         }
 
         $evidence = $this->buildEvidence($person, $memberId, $guardianId);
-        $this->pdo->beginTransaction();
+        // JOIN A CALLER'S TRANSACTION IF ONE IS OPEN.
+        //
+        // This method used to call beginTransaction() unconditionally. Real
+        // PDO refuses a nested beginTransaction() with "There is already an
+        // active transaction", so any caller that had already opened one --
+        // AcmRequestDecisionService::approve(), which must, because it also
+        // compares-and-sets the request row -- died here. The PDOException is
+        // not an InvalidArgumentException, so the console API's specific
+        // catch missed it and answered a bare 500 "Service unavailable.".
+        // That is exactly what the officer saw when approving a request.
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
         try {
             $stmt = $this->pdo->prepare(
                 'INSERT INTO acm_activation_tickets (uuid, person_id, account_type, status,'
@@ -123,9 +171,15 @@ class AcmTicketService
             );
             $upd->execute([':no' => $ticketNo, ':id' => $id]);
             $this->addEvent($id, $submitterId, 'submitted', (string)($data['note'] ?? ''), null);
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            // Only the owner of the transaction may abort it. Rolling back a
+            // caller's transaction here would discard their work.
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
             throw $e;
         }
         $ticket = $this->get($id);
@@ -195,9 +249,15 @@ class AcmTicketService
         $q = trim((string)($filters['q'] ?? ''));
         if ($q !== '') {
             $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_substr($q, 0, 60)) . '%';
-            $where[] = '(t.ticket_no LIKE :q ESCAPE \'\\\' OR p.full_name_am LIKE :q ESCAPE \'\\\''
-                . ' OR p.full_name_en LIKE :q ESCAPE \'\\\' OR p.phone LIKE :q ESCAPE \'\\\')';
-            $params[':q'] = $like;
+            // One placeholder per occurrence, all bound to the same value.
+            // PDO cannot reuse a named parameter: with native prepares --
+            // and config.php sets ATTR_EMULATE_PREPARES to false -- the
+            // driver rewrites each :q to a positional '?' but execute()
+            // only supplies one, so MySQL answers SQLSTATE[HY093]
+            // "Invalid parameter number" and the whole page fails.
+            $where[] = '(t.ticket_no LIKE :q1 ESCAPE \'\\\\\' OR p.full_name_am LIKE :q2 ESCAPE \'\\\\\''
+                . ' OR p.full_name_en LIKE :q3 ESCAPE \'\\\\\' OR p.phone LIKE :q4 ESCAPE \'\\\\\')';
+            $params[':q1'] = $params[':q2'] = $params[':q3'] = $params[':q4'] = $like;
         }
         if (!empty($filters['mine'])) {
             $where[] = 't.assignee_id = :mine';
@@ -229,11 +289,17 @@ class AcmTicketService
 
     public function claim(int $id, int $userId): array
     {
-        $this->pdo->beginTransaction();
+        // Same ownership rule as create(): join, never nest.
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
         try {
             $ticket = $this->lockedTicket($id);
             if ($ticket['status'] === 'in_review' && (int)$ticket['assignee_id'] === $userId) {
-                $this->pdo->commit();
+                if ($ownTransaction) {
+                    $this->pdo->commit();
+                }
                 return $this->get($id);
             }
             if ($ticket['status'] !== 'submitted'
@@ -245,9 +311,13 @@ class AcmTicketService
             );
             $stmt->execute([':u' => $userId, ':id' => $id]);
             $this->addEvent($id, $userId, 'claimed', '', null);
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
             throw $e;
         }
         return $this->get($id);
@@ -255,7 +325,10 @@ class AcmTicketService
 
     public function release(int $id, int $userId, bool $isSuperAdmin): array
     {
-        $this->pdo->beginTransaction();
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
         try {
             $ticket = $this->lockedTicket($id);
             if ($ticket['status'] !== 'in_review') {
@@ -269,9 +342,13 @@ class AcmTicketService
             );
             $stmt->execute([':id' => $id]);
             $this->addEvent($id, $userId, 'released', '', null);
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
             throw $e;
         }
         return $this->get($id);
@@ -321,7 +398,10 @@ class AcmTicketService
             && (mb_strlen($note) < 3 || mb_strlen($note) > 2000)) {
             throw new InvalidArgumentException('A reason (3-2000 chars) is required.');
         }
-        $this->pdo->beginTransaction();
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
         try {
             $ticket = $this->lockedTicket($id);
             if (!in_array($ticket['status'], self::DECIDABLE_STATUSES, true)) {
@@ -397,9 +477,13 @@ class AcmTicketService
                 $stmt->execute([':st' => $status, ':u' => $userId, ':note' => $note, ':id' => $id]);
                 $this->addEvent($id, $userId, $event, $note, $selfApproved ? ['self_approved' => 1] : null);
             }
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
             throw $e;
         }
         return $this->get($id);
@@ -469,6 +553,28 @@ class AcmTicketService
         $this->transition(
             $id, self::ISSUABLE_STATUSES, 'code_issued', $actorId,
             $reissue ? 'code_reissued' : 'code_issued', '', $meta
+        );
+    }
+
+    /**
+     * Approve a ticket that was opened by an activation REQUEST.
+     *
+     * The officer decided on the request screen (AcmActivationRequestService
+     * -> AcmRequestDecisionService::approve). That decision IS the approval,
+     * so the ticket must land in an issuable state rather than waiting for a
+     * second one somewhere else -- which is exactly what used to happen:
+     * create() opens at `submitted`, nothing advanced it, and the console
+     * could then never issue a code ("This ticket is not awaiting a code").
+     *
+     * Uses the same guarded transition as decide(), so a ticket that is not
+     * actually open (concurrent cancel, cancel-after-approve) fails loudly
+     * instead of being forced into `approved`.
+     */
+    public function markApprovedByRequest(int $id, int $actorId, string $requestUuid = ''): void
+    {
+        $meta = $requestUuid !== '' ? ['request_uuid' => $requestUuid] : null;
+        $this->transition(
+            $id, self::DECIDABLE_STATUSES, 'approved', $actorId, 'approved', '', $meta
         );
     }
 
@@ -591,7 +697,10 @@ class AcmTicketService
             throw new InvalidArgumentException('A cancel reason (3-2000 chars) is required.');
         }
         $this->requireCeremonyTables();
-        $this->pdo->beginTransaction();
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
         try {
             $ticket = $this->lockedTicket($id);
             if (in_array($ticket['status'], self::TERMINAL_STATUSES, true)) {
@@ -604,9 +713,11 @@ class AcmTicketService
             $this->transition(
                 $id, self::CANCELABLE_STATUSES, 'canceled', $userId, 'canceled', $reason, null
             );
-            $this->pdo->commit();
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
         } catch (\Throwable $e) {
-            if ($this->pdo->inTransaction()) {
+            if ($ownTransaction && $this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
             throw $e;

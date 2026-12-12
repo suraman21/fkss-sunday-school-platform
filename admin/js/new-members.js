@@ -42,13 +42,26 @@
         var mc = document.createElement('td');
         mc.className = 'px-4 py-3';
         var nameDiv = document.createElement('div');
-        nameDiv.className = 'font-bold text-slate-800';
-        nameDiv.textContent = [text(member.student_name), text(member.father_name)].filter(Boolean).join(' ');
-        mc.appendChild(nameDiv);
+        nameDiv.className = 'font-bold text-slate-800 truncate';
+        var fullName = [text(member.student_name), text(member.father_name)].filter(Boolean).join(' ');
+        nameDiv.textContent = fullName;
         var codeDiv = document.createElement('div');
         codeDiv.className = 'text-[10px] text-slate-500';
         codeDiv.textContent = text(member.member_code) || 'No ID';
-        mc.appendChild(codeDiv);
+        var nameCol = document.createElement('div');
+        nameCol.className = 'min-w-0 flex-1';
+        nameCol.appendChild(nameDiv);
+        nameCol.appendChild(codeDiv);
+        // Telegram-style circle avatar before the name.
+        var avTpl = document.createElement('template');
+        avTpl.innerHTML = window.TgAvatar
+            ? TgAvatar.html(fullName, text(member.photo_url), 36)
+            : '';
+        var nameFlex = document.createElement('div');
+        nameFlex.style.cssText = 'display:flex;align-items:center;gap:.6rem;min-width:0';
+        if (avTpl.content.firstChild) nameFlex.appendChild(avTpl.content.firstChild);
+        nameFlex.appendChild(nameCol);
+        mc.appendChild(nameFlex);
         row.appendChild(mc);
 
         var cc = document.createElement('td');

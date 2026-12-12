@@ -1519,3 +1519,176 @@ body.page-mezmur button:active { opacity: .82; }
 }
 
 
+
+/* ══════════════════════════════════════════════════════════
+   SECTION ROSTER (Mezmur) — assign / promote / unassign
+   Board of section lanes + a dense selection table.
+   Mobile-first: the board wraps to a 2-col grid, the table
+   drops the phone column, and the action bar goes full width.
+   ══════════════════════════════════════════════════════════ */
+.mz-sec-board {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: .6rem;
+    margin: 0 0 1rem;
+}
+.mz-sec-lane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    padding: .7rem .85rem .85rem;
+    border: 1px solid var(--school-border, rgba(255,255,255,.08));
+    border-radius: 12px;
+    background: var(--school-bg-alt, #1e293b);
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.mz-sec-lane:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.mz-sec-lane:focus-visible { outline: 2px solid var(--school-primary, #600000); outline-offset: 2px; }
+.mz-sec-lane.is-active { border-color: var(--school-primary, #600000); box-shadow: 0 0 0 1px var(--school-primary, #600000) inset; }
+.mz-sec-lane.is-unassigned { border-style: dashed; }
+.mz-sec-lane-name { font-weight: 700; font-size: .95rem; line-height: 1.25; }
+.mz-sec-lane-meta { font-size: .72rem; color: var(--school-text-dim, #64748b); min-height: 1em; }
+.mz-sec-lane-count { font-size: 1.35rem; font-weight: 800; line-height: 1.1; margin-top: .1rem; }
+.mz-sec-lane-bar {
+    position: absolute; left: 0; bottom: 0; height: 3px;
+    background: var(--school-primary, #600000); opacity: .55; border-radius: 0 3px 3px 0;
+    transition: width .3s;
+}
+
+.mz-roster-card { padding: 0; overflow: visible; }
+.mz-roster-toolbar {
+    display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+    padding: .75rem .9rem; border-bottom: 1px solid var(--school-border, rgba(255,255,255,.08));
+}
+.mz-roster-search {
+    position: relative; flex: 1 1 260px; display: flex; align-items: center;
+}
+.mz-roster-search > i {
+    position: absolute; left: .7rem; font-size: .8rem; color: var(--school-text-muted, #94a3b8); pointer-events: none;
+}
+.mz-roster-search input {
+    width: 100%; padding: .55rem .55rem .55rem 2rem;
+    border: 1px solid var(--school-border, rgba(255,255,255,.08)); border-radius: 10px;
+    font-size: .85rem; background: var(--school-bg-alt, #1e293b); color: inherit;
+}
+.mz-roster-search input:focus { outline: none; border-color: var(--school-primary, #600000); box-shadow: 0 0 0 3px var(--school-primary-a20, rgba(96,0,0,.20)); }
+.mz-roster-clear {
+    position: absolute; right: .4rem; border: 0; background: transparent;
+    color: var(--school-text-muted, #94a3b8); cursor: pointer; padding: .3rem; line-height: 1;
+}
+.mz-roster-check {
+    display: flex; align-items: center; gap: .4rem; font-size: .8rem;
+    white-space: nowrap; cursor: pointer; user-select: none;
+}
+.mz-roster-pp { max-width: 120px; font-size: .8rem; }
+
+.mz-roster-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+    flex-wrap: wrap; padding: .6rem .9rem;
+    background: var(--school-primary-a10, rgba(96,0,0,.10));
+    border-bottom: 1px solid var(--school-border, rgba(255,255,255,.08));
+    position: sticky; top: 0; z-index: 4;
+}
+/* Roster pager — mirrors the member lists: range, per-page, Load more. */
+.mz-pager-pp { display: inline-flex; align-items: center; gap: .35rem; font-size: .78rem; }
+.mz-pager-pp .school-input { padding: .25rem .4rem; font-size: .78rem; min-width: 66px; }
+.mz-pager-more {
+    background: var(--school-primary-a10, rgba(96,0,0,.10));
+    border-color: var(--school-primary, #600000);
+    font-weight: 600;
+}
+.mz-pager-done { color: var(--school-ok, #059669); font-weight: 600; font-size: .78rem; }
+.mz-pager-pos { font-size: .78rem; color: var(--school-text-dim, #64748b); }
+
+.mz-roster-selall {
+    font-size: .78rem; padding: .3rem .6rem; white-space: nowrap;
+    border-style: dashed;
+}
+.mz-roster-selall.is-on {
+    border-style: solid;
+    background: var(--school-primary-a20, rgba(96,0,0,.20));
+    border-color: var(--school-primary, #600000);
+    font-weight: 600;
+}
+.mz-roster-bar-count { font-size: .82rem; }
+.mz-roster-bar-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.mz-roster-bar-actions .school-input { min-width: 150px; font-size: .82rem; padding: .4rem .5rem; }
+
+.mz-roster-list { max-height: 62vh; overflow-y: auto; }
+.mz-roster-table { width: 100%; }
+.mz-roster-table tbody tr { cursor: pointer; }
+.mz-roster-table tbody tr.is-selected { background: var(--school-primary-a10, rgba(96,0,0,.10)); }
+.mz-roster-table tbody tr:hover { background: var(--school-surface-hover, rgba(255,255,255,.06)); }
+.mz-roster-cb { width: 34px; }
+.mz-roster-cb input { cursor: pointer; }
+.mz-roster-name .amharic { font-weight: 600; }
+.mz-roster-sub { font-size: .72rem; color: var(--school-text-dim, #64748b); }
+.mz-roster-phone { font-size: .78rem; color: var(--school-text-dim, #64748b); white-space: nowrap; }
+.mz-badge-un {
+    display: inline-block; padding: .12rem .45rem; border-radius: 999px;
+    font-size: .7rem; font-weight: 600;
+    background: rgba(148, 163, 184, .18); color: var(--school-text-muted, #94a3b8);
+    border: 1px dashed rgba(148, 163, 184, .6);
+}
+.mz-roster-empty {
+    display: flex; flex-direction: column; align-items: center; gap: .5rem;
+    padding: 2.5rem 1rem; color: var(--school-text-dim, #64748b); font-size: .85rem; text-align: center;
+}
+.mz-roster-empty > i { font-size: 1.6rem; opacity: .5; }
+.mz-roster-pager {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: .6rem; padding: .6rem .9rem; border-top: 1px solid var(--school-border, rgba(255,255,255,.08));
+}
+.mz-pager-info { font-size: .78rem; color: var(--school-text-dim, #64748b); }
+.mz-pager-btns { display: flex; gap: .35rem; }
+.mz-hist-when { white-space: nowrap; font-size: .78rem; color: var(--school-text-dim, #64748b); }
+
+@media (max-width: 720px) {
+    .mz-sec-board { grid-template-columns: repeat(2, 1fr); gap: .45rem; }
+    .mz-sec-lane { padding: .55rem .6rem .7rem; }
+    .mz-sec-lane-name { font-size: .82rem; }
+    .mz-sec-lane-count { font-size: 1.1rem; }
+    .mz-roster-toolbar { padding: .6rem .65rem; }
+    .mz-roster-phone { display: none; }
+    .mz-roster-bar { position: fixed; left: 0; right: 0; bottom: var(--nav-h, 64px); z-index: 40;
+        border-radius: 12px 12px 0 0; box-shadow: 0 -4px 18px rgba(0,0,0,.28); }
+    .mz-roster-bar-actions { width: 100%; }
+    .mz-roster-bar-actions .school-input { flex: 1 1 100%; }
+    .mz-roster-bar-actions .btn-primary,
+    .mz-roster-bar-actions .btn-secondary { flex: 1 1 auto; }
+    .mz-roster-list { max-height: none; }
+}
+
+/* The Mezmur bottom nav now carries 8 slots (7 tabs + profile). Tighten
+   only on this page so labels never wrap or clip on a 360px screen. */
+@media (max-width: 420px) {
+    body.page-mezmur .school-bottom-nav-inner { justify-content: space-between; }
+    body.page-mezmur .school-bottom-nav-btn,
+    body.page-mezmur .school-bottom-account-link {
+        padding: .3rem .2rem;
+        font-size: .5rem;
+        letter-spacing: -.01em;
+        min-width: 0;
+    }
+    body.page-mezmur .school-bottom-nav-btn i,
+    body.page-mezmur .school-bottom-account-link i { font-size: .9rem; }
+    body.page-mezmur .school-bottom-nav-btn span,
+    body.page-mezmur .school-bottom-account-link span {
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+}
+
+/* Section-history modal + inline "history" link (in the roster row) */
+.mz-linkish {
+    background: none; border: 0; padding: 0; margin: 0;
+    color: var(--school-primary-light, #8B2030);
+    text-decoration: underline; cursor: pointer; font: inherit; font-size: inherit;
+}
+.mz-linkish:hover { text-decoration: none; }
+.mz-hist-head { margin-bottom: .75rem; }
+.mz-hist-name { font-weight: 700; font-size: 1rem; }
+.mz-hist-sub { font-size: .78rem; color: var(--school-text-dim, #64748b); }

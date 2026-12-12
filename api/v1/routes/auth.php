@@ -62,6 +62,44 @@ if ($action === 'login' && $method === 'POST') {
     if (strlen($password) > 4096) {
         err('Invalid username or password.', 401);
     }
+
+    // ── Per-ACCOUNT throttle ──────────────────────────────────
+    // The IP limiter above bounds one address; it does not bound guesses
+    // against one account from many addresses. This does, and it is why
+    // PasswordPolicy::MIN_CHARACTERS could come down to 6.
+    //
+    // It is consumed BEFORE the password is checked, so probing is not
+    // free. A correct password clears the bucket below, so honest use
+    // never accumulates. See LoginThrottle for why the identifier is the
+    // typed string and not the resolved user id.
+    $throttle = new \App\Services\LoginThrottle(
+        apiSecurityRateLimiter(),
+        $username,
+        (string)($_SERVER['REMOTE_ADDR'] ?? '')
+    );
+    $throttleState = $throttle->attempt();
+    if (!$throttleState['allowed']) {
+        if (!headers_sent()) {
+            header('Retry-After: ' . max(1, (int)$throttleState['retry_after']));
+        }
+        $minutes = max(1, (int)ceil(((int)$throttleState['retry_after']) / 60));
+        if (!empty($throttleState['locked'])) {
+            // Telling the truth here is safe: the bucket is keyed on the
+            // identifier as TYPED, so an invented username produces the
+            // same message. Nothing is confirmed about whether the account
+            // exists, and a locked-out student is told why.
+            err(
+                'Too many failed sign-in attempts for this account. Try again in '
+                . $minutes . ' minute' . ($minutes === 1 ? '' : 's')
+                . ', or contact the school office.',
+                429,
+                ['code' => 'account_locked', 'retry_after' => max(1, (int)$throttleState['retry_after'])]
+            );
+        }
+        // Source budget exhausted: a different condition, and one that must
+        // not tell the caller anything about the account it was aimed at.
+        err('Too many login attempts. Please wait a minute.', 429, ['code' => 'rate_limited']);
+    }
     
     $profileImageColumnExists = \App\Services\MysqliProfileRepository::profileImageColumnAvailable($conn);
     $authVersionExists = \App\Services\MysqliProfileRepository::authorizationVersionColumnAvailable($conn);
@@ -70,14 +108,71 @@ if ($action === 'login' && $method === 'POST') {
     if (!$stmt) err('Database error', 500);
     $stmt->bind_param('ss', $username, $username);
     $stmt->execute();
+
+    // ── D3: a member code is also a login identifier ──────────
+    // If the username/email lookup misses, ask the authenticator
+    // directory whether this string is a bound member code. The
+    // directory's UNIQUE key spans usernames AND member codes, so a
+    // collision between the two namespaces is impossible by
+    // construction; this branch therefore only ever runs when the
+    // username lookup found nothing.
+    //
+    // TIMING: when the fallback also misses, we still run one
+    // password_verify against a fixed dummy hash. Without it, "no such
+    // identifier" would return measurably faster than "wrong password"
+    // and the endpoint would become a member-code oracle even though
+    // both answer with the same 401.
     $user = $stmt->get_result()->fetch_assoc();
     $stmt->close();
-    
+    if (!$user && $username !== '') {
+        $directory = new \SSMS\Acm\Requests\AuthenticatorDirectory($pdo);
+        $resolvedId = $directory->resolveUserId($username);
+        if ($resolvedId !== null && $resolvedId > 0) {
+            // Re-run the same projection, this time by primary key.
+            $byId = $conn->prepare(
+                'SELECT id, username, email, full_name, role, password_hash, is_active,'
+                . ' authorization_version FROM users WHERE id = ? LIMIT 1'
+            );
+            if (!$byId) err('Database error', 500);
+            $byId->bind_param('i', $resolvedId);
+            $byId->execute();
+            $user = $byId->get_result()->fetch_assoc();
+            $byId->close();
+        }
+    }
+    if (!$user) {
+        // Uniform work whether the identifier exists or not.
+        password_verify($password, '$2y$12$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG');
+    }
+
     if (!$user || !password_verify($password, $user['password_hash'])) {
         err('Invalid username or password.', 401);
     }
     
+    // Reaching here means the password verified, which means attempt()
+    // allowed this try, which means the identifier was not locked. Clear
+    // the bucket so a lockout cannot outlive a successful authentication.
+    //
+    // There used to be a second "hard lockout" check on this line, reading
+    // a counter that could never exceed the soft limit, so it never fired.
+    // See LoginThrottle's header: one threshold, and the lockout above is
+    // the only place that refuses.
+    $throttle->recordSuccess();
+
     if ((int)$user['is_active'] !== 1) {
+        // An ACM-provisioned member/parent sits at is_active = 0 between
+        // establishing credentials and registering a device. Telling that
+        // holder to "contact an administrator" is correct security but
+        // wrong guidance: the office has nothing to fix and the account
+        // cannot be activated for them (the ceremony needs their own
+        // device). Give them the actual next step instead.
+        if (apiAccountPendingActivation($conn, (int)$user['id'])) {
+            err(
+                'Your account is waiting for device setup. Finish activation on your device to sign in.',
+                403,
+                ['code' => 'activation_pending']
+            );
+        }
         err('Your account is inactive. Contact an administrator.', 403);
     }
 

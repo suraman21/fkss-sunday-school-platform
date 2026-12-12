@@ -301,15 +301,15 @@ class UpgradeBranchSelection(unittest.TestCase):
     def test_the_migration_declares_a_v37_branch(self):
         self.assertIn(37, _upgrade_branch_versions())
 
-    def test_a_v36_device_enters_each_migration_through_v42_once(self):
+    def test_a_v36_device_enters_each_migration_through_v43_once(self):
         entered = [v for v in _upgrade_branch_versions() if 36 < v]
         self.assertEqual(
-            entered, [37, 38, 39, 40, 41, 42],
-            "a v36 install must run each required v37-v42 branch exactly once",
+            entered, [37, 38, 39, 40, 41, 42, 43],
+            "a v36 install must run each required v37-v43 branch exactly once",
         )
 
     def test_the_target_version_comes_from_the_production_constant(self):
-        self.assertEqual(_target_schema_version(), 42)
+        self.assertEqual(_target_schema_version(), 43)
 
     def test_the_extracted_alter_is_the_production_statement(self):
         self.assertEqual(

@@ -257,7 +257,11 @@ final class NotificationCenterService
                 'kind' => 'attendance_sheet',
                 'id' => $submissionId,
                 'department' => (string)($data['department'] ?? ''),
-                'class_id' => (int)($data['class_id'] ?? 0),
+                // sql/109: class_id exists only on class-packet payloads.
+                // Legacy sheets carry no class key at all — `?? 0` would
+                // have falsely implied the Unassigned bucket, steering the
+                // reader to the wrong sheet.
+                'class_id' => array_key_exists('class_id', $data) ? (int)$data['class_id'] : null,
                 'section' => (string)($data['section'] ?? ''),
                 'attendance_date' => (string)($data['attendance_date'] ?? ''),
             ];

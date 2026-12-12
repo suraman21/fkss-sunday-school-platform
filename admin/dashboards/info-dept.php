@@ -60,7 +60,6 @@ function db_fetch_all_assoc(mysqli $conn, string $sql, array $params = []): arra
 // ------------------------------------------------------------
 // Live data: members, stats, recent
 // ------------------------------------------------------------
-$membersList = [];
 $recentMembers = [];
 $genderCounts = ['male' => 0, 'female' => 0];
 $sectionCounts = [
@@ -97,6 +96,7 @@ if (isset($conn)) {
             member_type,
             status,
             current_section,
+            student_photo_path,
             created_at
          FROM members
          WHERE status != 'archived'
@@ -183,6 +183,7 @@ $recentMembers = array_map(function ($row) {
     $name = trim(($row['student_name'] ?? '') . ' ' . ($row['father_name'] ?? '') . ' ' . ($row['grandfather_name'] ?? ''));
     return [
         'name'   => $name ?: '—',
+        'photo_url' => tgPhotoUrl($row['student_photo_path'] ?? ''),
         'type'   => $row['member_type'] ?? 'መደበኛ',
         'status' => ucfirst($row['status'] ?? 'Active'),
         'section'=> $row['current_section'] ?? '',
@@ -514,6 +515,14 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
                 </span>
                 <span class="font-semibold">Manage Members</span>
             </button>
+
+            <a href="#" data-section="sections"
+               class="mobile-touch-target flex items-center gap-3 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 transition">
+                <span class="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center">
+                    <i class="fa-solid fa-layer-group text-sm"></i>
+                </span>
+                <span class="font-semibold">Sections</span>
+            </a>
 
             <button data-section="archive"
                     class="mobile-touch-target flex items-center gap-3 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 transition">
@@ -905,7 +914,9 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
                             <tbody class="divide-y divide-slate-100">
                             <?php foreach ($recentMembers as $row): ?>
                                 <tr class="hover:bg-slate-50">
-                                    <td class="py-2 px-2 sm:px-3 amharic-text"><?= e($row['name']) ?></td>
+                                    <td class="py-2 px-2 sm:px-3 amharic-text">
+                                        <div style="display:flex;align-items:center;gap:.5rem;min-width:0"><?= tgAvatarHtml($row['name'], $row['photo_url'] ?? null, 32) ?><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><?= e($row['name']) ?></span></div>
+                                    </td>
                                     <td class="py-2 px-2 sm:px-3 amharic-text">
                                         <?= e($row['type']) ?>
                                     </td>
@@ -957,7 +968,7 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
  ሁሉም አባላት (All Members)
                             </h2>
                             <p class="text-xs text-slate-500">
-                                Showing latest <?php echo count($membersList); ?> members. Use search and filters to narrow down.
+                                Every member, paged. Use search and filters to narrow down.
                             </p>
                         </div>
 
@@ -1034,7 +1045,7 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
                             </table>
                         </div>
                         <div class="px-3 py-2 border-t border-slate-100 text-[10px] text-slate-400 flex items-center justify-between">
-                            <span>Showing latest <?php echo count($membersList); ?> records</span>
+                            <span>Showing every matching member — use Load more or the page controls below.</span>
                             <span id="membersVisibleCount"></span>
                         </div>
                     </div>
@@ -1858,9 +1869,11 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
                 </div>
             </section>
 
+<script src="/admin/js/tg_avatar.js?v=<?= SSMS_ASSET_VER ?>"></script>
 <script src="/admin/js/paginated-list.js?v=20261022p"></script>
 <script>window.WBWS_SECTIONS=<?= json_encode(array_map(static function($sec){return $sec['am'].' ('.$sec['letter'].')';}, \App\Services\MemberCategory::sections()), JSON_UNESCAPED_UNICODE) ?>;</script>
         <script src="/admin/js/all-members.js?v=20261022p" defer></script>
+<script src="/admin/js/section_roster.js?v=<?= SSMS_ASSET_VER ?>" defer></script>
 <script src="/admin/js/manage-members.js" defer></script>
 <script src="/frontend/js/member-picker.js?v=20261022p" defer></script>
 <script src="/admin/js/archive-members.js" defer></script>
@@ -1910,6 +1923,20 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
             </section>
 
 
+
+
+            <!-- ════════════════════════════════════════════════════════
+                 SECTIONS — the shared section roster.
+                 The sections are the Sunday school's GLOBAL age buckets
+                 (ህጻናት / ማዕከላዊያን / ወጣቶች), not a per-department grouping: a
+                 member moved here is in that section everywhere, and the
+                 Mezmur and Information dashboards see the same change.
+                 Renderer: admin/js/section_roster.js (FKSSSectionRoster),
+                 endpoint: admin/api_section_roster.php.
+            ════════════════════════════════════════════════════════ -->
+            <section id="section-sections" class="content-section">
+                <div id="fkssSectionRosterHost"></div>
+            </section>
 
             <!-- GROUPS -->
             <section id="section-groups" class="content-section">
@@ -2491,6 +2518,11 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
                     <i class="fa-solid fa-layer-group text-base mb-0.5"></i>
                     <span class="text-[10px] whitespace-nowrap">Groups</span>
                 </button>
+                <button data-section="sections"
+                        class="flex flex-col items-center min-w-[64px] px-2 py-1.5 rounded-xl mobile-touch-target opacity-80">
+                    <i class="fa-solid fa-users-gear text-base mb-0.5"></i>
+                    <span class="text-[10px] whitespace-nowrap">Sections</span>
+                </button>
                 <button data-section="attendance"
                         class="flex flex-col items-center min-w-[64px] px-2 py-1.5 rounded-xl mobile-touch-target opacity-80">
                     <i class="fa-solid fa-clipboard-check text-base mb-0.5"></i>
@@ -2597,6 +2629,10 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
         document.querySelectorAll('.content-section').forEach(sec => sec.classList.remove('active'));
         const target = document.getElementById('section-' + name);
         if (target) target.classList.add('active');
+        // Client-rendered members table (all-members.js + PaginatedList).
+        if (name === 'members' && typeof window.loadAllMembers === 'function') {
+            window.loadAllMembers();
+        }
         if (name === 'manage') {
             if (typeof loadManageMembers === 'function') loadManageMembers();
         }
@@ -2604,6 +2640,14 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
             if (window.AttendanceHub && typeof window.AttendanceHub.init === 'function') {
                 window.AttendanceHub.init();
             }
+        }
+        if (name === 'sections' && window.FKSSSectionRoster) {
+            // Shared section roster — mounted lazily on first open.
+            window.FKSSSectionRoster.mount({
+                host: '#fkssSectionRosterHost',
+                dept: 'info',
+                autoLoad: true
+            });
         }
         if (name === 'profile' && typeof window.loadTabProfile === 'function') {
             window.loadTabProfile();
@@ -3422,9 +3466,10 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
     let viewerIsDragging = false;
     let viewerStartX, viewerStartY;
 
-    function openDocFullscreen(src) {
+    function openDocFullscreen(src, fb) {
         const overlay = document.getElementById('imageViewerOverlay');
         const img = document.getElementById('viewer-img');
+        const empty = document.getElementById('viewer-empty');
         if(!overlay || !img) return;
 
         // Reset state
@@ -3432,10 +3477,33 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
         viewerRotation = 0;
         viewerPx = 0;
         viewerPy = 0;
-        
-        // Resolve absolute path
-        const fullUrl = new URL(src, window.location.href).href;
-        img.src = fullUrl;
+
+        const showEmpty = () => {
+            img.removeAttribute('src');
+            img.classList.add('hidden');
+            if (empty) empty.classList.remove('hidden');
+        };
+        const srcStr = (typeof src === 'string') ? src.trim() : '';
+        const fbStr = (typeof fb === 'string') ? fb.trim() : '';
+        if (!srcStr) {
+            // No photo uploaded — say so instead of a broken-image icon.
+            showEmpty();
+            overlay.classList.remove('hidden');
+            overlay.classList.add('flex');
+            return;
+        }
+
+        // Resolve absolute path; retry the stored original once on error.
+        img.classList.remove('hidden');
+        if (empty) empty.classList.add('hidden');
+        img.onerror = function () {
+            if (fbStr && img.getAttribute('src') !== fbStr) {
+                img.src = fbStr;
+            } else {
+                showEmpty();
+            }
+        };
+        img.src = new URL(srcStr, window.location.href).href;
         updateViewerTransform();
 
         overlay.classList.remove('hidden');
@@ -3513,10 +3581,14 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
     function submitEditForm(e) {
         e.preventDefault();
         const form = e.target;
+        // Ensure csrf_token is present (form may already include it from info_manage_member.php)
         const formData = new FormData(form);
         if (!formData.has('csrf_token') && typeof CSRF_TOKEN !== 'undefined') formData.append('csrf_token', CSRF_TOKEN);
         const btn = form.querySelector('button[type="submit"]');
         const alertBox = document.getElementById('mm-alert');
+        const prog = document.getElementById('mm-progress');
+        const progBar = document.getElementById('mm-progress-bar');
+        const progText = document.getElementById('mm-progress-text');
 
         if(btn) {
             btn.disabled = true;
@@ -3524,49 +3596,115 @@ $nextMemberCode = isset($conn) ? generate_next_member_code($conn) : '0001';
         }
         if (alertBox){ alertBox.style.display='none'; alertBox.className='mm-alert'; alertBox.innerHTML=''; }
 
-        fetch('/admin/info_manage_member.php', {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.json().catch(() => ({status:'error',message:'Invalid server response'})))
-        .then(data => {
+        const setProgress = (pct) => {
+            if (prog) prog.hidden = false;
+            if (progBar) progBar.style.width = pct + '%';
+            if (progText) progText.textContent = pct + '%';
+            if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Uploading… ' + pct + '%';
+        };
+        const hideProgress = () => {
+            if (prog) prog.hidden = true;
+            if (progBar) progBar.style.width = '0%';
+            if (progText) progText.textContent = '0%';
+        };
+        const restoreBtn = () => { if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; } };
+        const showError = (msg) => {
+            if (alertBox){
+                alertBox.className = 'mm-alert err';
+                alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
+                alertBox.style.display = 'flex';
+            } else {
+                alert('Error: ' + msg);
+            }
+        };
+        const finish = (data) => {
+            hideProgress();
             if(data.status === 'success') {
                 if (alertBox){
                     alertBox.className = 'mm-alert ok';
                     alertBox.innerHTML = '<i class="fas fa-check-circle"></i> ' + (data.message || 'Saved successfully.');
                     alertBox.style.display = 'flex';
                 }
+                // Re-open the same member to refresh data (preserves nav history)
                 const id = parseInt(form.querySelector('input[name="id"]').value, 10);
                 setTimeout(() => {
                     if (id && typeof openManageSheet === 'function') openManageSheet(id);
                     else { closeManageSheet(); try { window.location.reload(); } catch(e2){} }
                 }, 700);
             } else {
-                const msg = (data && data.message) ? data.message : 'Unable to save.';
-                if (alertBox){
-                    alertBox.className = 'mm-alert err';
-                    alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
-                    alertBox.style.display = 'flex';
-                } else {
-                    alert('Error: ' + msg);
-                }
-                if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; }
+                showError((data && data.message) ? data.message : 'Unable to save.');
+                restoreBtn();
             }
-        })
-        .catch(err => {
-            const msg = 'Network error. Please try again.';
-            if (alertBox){
-                alertBox.className = 'mm-alert err';
-                alertBox.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ' + msg;
-                alertBox.style.display = 'flex';
-            } else {
-                alert(msg);
-            }
-            console.error(err);
-            if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Save Changes'; }
-        });
+        };
+
+        // XMLHttpRequest (not fetch) so photo bytes report real upload progress.
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/admin/info_manage_member.php');
+        xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) setProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        };
+        xhr.onload = () => {
+            let data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (err) { data = {status:'error', message:'Invalid server response'}; }
+            finish(data);
+        };
+        xhr.onerror = () => {
+            hideProgress();
+            showError('Network error. Please try again.');
+            restoreBtn();
+            console.error('member save failed');
+        };
+        xhr.send(formData);
         return false;
     }
+
+    // Live preview + client-side validation for the member photo/doc inputs.
+    document.addEventListener('change', function (ev) {
+        const input = ev.target;
+        if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
+        const form = input.closest ? input.closest('#editMemberForm') : null;
+        if (!form) return;
+        const MAX_BYTES = 5242880; // mirror MemberFileService::MAX_BYTES
+        const isPhoto = input.name === 'student_photo' || input.name === 'guardian_photo';
+        const wrap = input.closest('.mm-photo-wrap');
+        const group = wrap || input.parentElement;
+        const old = group ? group.querySelector('.mm-file-pick') : null;
+        if (old) old.remove();
+        if (input._previewUrl) { try { URL.revokeObjectURL(input._previewUrl); } catch (e2) {} input._previewUrl = null; }
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const pick = document.createElement('span');
+        pick.className = 'mm-file-pick';
+        pick.style.cssText = 'display:block;font-size:11px;margin-top:6px;';
+        const fail = (msg) => {
+            input.value = '';
+            pick.style.color = '#b91c1c';
+            pick.innerHTML = '<i class="fas fa-triangle-exclamation"></i> ';
+            pick.appendChild(document.createTextNode(msg));
+            if (group) group.appendChild(pick);
+        };
+        if (file.size > MAX_BYTES) { fail('File is too large (max 5 MB).'); return; }
+        if (isPhoto && file.type.indexOf('image/') !== 0) { fail('Please choose an image file.'); return; }
+        if (!isPhoto && file.type && file.type !== 'application/pdf' && file.type.indexOf('image/') !== 0) { fail('Images or PDF only.'); return; }
+        if (isPhoto && file.type.indexOf('image/') === 0) {
+            const url = URL.createObjectURL(file);
+            input._previewUrl = url;
+            const ph = wrap ? wrap.querySelector('.ph') : null;
+            if (ph) {
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = 'Preview';
+                img.decoding = 'async';
+                ph.innerHTML = '';
+                ph.appendChild(img);
+            }
+        }
+        pick.style.color = '#15803d';
+        pick.innerHTML = '<i class="fas fa-check-circle"></i> ';
+        pick.appendChild(document.createTextNode(file.name + ' selected — uploads on Save'));
+        if (group) group.appendChild(pick);
+    });
+
 </script>
 
 <!-- Archive Verification Modal -->
@@ -3765,6 +3903,12 @@ function checkForDuplicates() {
         });
 }
 
+function escapeAttr(text) {
+    return String(text == null ? '' : text).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
+
 function showDuplicateWarning(matches) {
     const container = document.getElementById('duplicateMembersList');
     if (!container) return;
@@ -3775,7 +3919,7 @@ function showDuplicateWarning(matches) {
         const statusClass = isArchived ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700';
         const statusText = isArchived ? 'ARCHIVED' : 'ACTIVE';
         const photoHtml = m.student_photo_path 
-            ? `<img src="${m.student_photo_path}" class="w-full h-full object-cover">`
+            ? `<img src="${escapeAttr(m.student_photo_path)}" class="w-full h-full object-cover" data-fb="${escapeAttr(m.photo_original || '')}" onerror="if(!this.dataset.t&&this.dataset.fb&&this.getAttribute('src')!==this.dataset.fb){this.dataset.t=1;this.src=this.dataset.fb;}else{this.parentElement.innerHTML='<i class=fa-solid fa-user text-slate-400 text-xl></i>';}">`
             : `<i class="fa-solid fa-user text-slate-400 text-xl"></i>`;
         
         return `
@@ -3786,7 +3930,7 @@ function showDuplicateWarning(matches) {
                     </div>
                     <div class="flex-1 min-w-0">
                         <div class="flex items-start justify-between gap-2 mb-2">
-                            <h4 class="font-bold text-slate-800 text-sm">${escapeHtml(fullName)}</h4>
+                            <div class="flex items-center gap-2 min-w-0">${window.TgAvatar?TgAvatar.html(fullName,m.photo_original||m.student_photo_path,40):''}<h4 class="font-bold text-slate-800 text-sm min-w-0">${escapeHtml(fullName)}</h4></div>
                             <span class="px-2 py-1 ${statusClass} rounded-lg text-[10px] font-bold flex-shrink-0">
                                 ${statusText}
                             </span>
@@ -4098,7 +4242,7 @@ function loadAttOverview() {
         const abs = data.top_absentees;
         document.getElementById('attAbsentees').innerHTML = abs.length === 0 ? '<p class="text-xs text-emerald-500"><i class="fa-solid fa-check-circle mr-1"></i>No frequent absentees found!</p>' :
             '<div style="max-height:250px;overflow:auto"><table class="w-full text-xs"><thead class="sticky top-0 bg-slate-50"><tr><th class="px-2 py-1.5 text-left font-semibold text-slate-500">Name</th><th class="px-2 py-1.5 text-left font-semibold text-slate-500">Code</th><th class="px-2 py-1.5 text-center font-semibold text-slate-500">Absent</th><th class="px-2 py-1.5 text-center font-semibold text-slate-500">Rate</th><th class="px-2 py-1.5 text-center font-semibold text-slate-500">Status</th></tr></thead><tbody>' +
-            abs.map(a => '<tr class="border-t border-slate-100 hover:bg-orange-50 cursor-pointer" onclick="viewMemberAtt('+a.member_id+')"><td class="px-2 py-1.5 font-medium">'+escapeHtml(a.student_name+' '+a.father_name)+'</td><td class="px-2 py-1.5"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(a.member_code||'—')+'</code></td><td class="px-2 py-1.5 text-center text-red-600 font-bold">'+a.absent_days+'</td><td class="px-2 py-1.5 text-center"><span style="color:'+(a.rate<50?'#dc2626':a.rate<75?'#d97706':'#16a34a')+'">'+a.rate+'%</span></td><td class="px-2 py-1.5 text-center">'+statusBadge(a.member_status)+'</td></tr>').join('') +
+            abs.map(a => '<tr class="border-t border-slate-100 hover:bg-orange-50 cursor-pointer" onclick="viewMemberAtt('+a.member_id+')"><td class="px-2 py-1.5 font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(a.student_name+' '+a.father_name,a.photo_url,28):'')+'<span style="min-width:0">'+escapeHtml(a.student_name+' '+a.father_name)+'</span></span></td><td class="px-2 py-1.5"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(a.member_code||'—')+'</code></td><td class="px-2 py-1.5 text-center text-red-600 font-bold">'+a.absent_days+'</td><td class="px-2 py-1.5 text-center"><span style="color:'+(a.rate<50?'#dc2626':a.rate<75?'#d97706':'#16a34a')+'">'+a.rate+'%</span></td><td class="px-2 py-1.5 text-center">'+statusBadge(a.member_status)+'</td></tr>').join('') +
             '</tbody></table></div>';
     }).catch(err => { document.getElementById('attOvLoad').innerHTML = '<p class="text-xs text-red-400">Error: '+escapeHtml(err.message)+'</p>'; });
 }
@@ -4124,7 +4268,7 @@ function loadDailyReport() {
         ].map(k => '<div style="background:'+k.b+';padding:10px;border-radius:12px;text-align:center"><div style="font-size:18px;font-weight:700;color:'+k.c+'">'+k.v+'</div><div style="font-size:9px;color:'+k.c+'80">'+k.l+'</div></div>').join('');
         document.getElementById('attDailyTable').style.display = 'block';
         document.getElementById('attDailyBody').innerHTML = recs.map((r,i) =>
-            '<tr class="border-t border-slate-100 hover:bg-slate-50"><td class="px-3 py-2">'+(i+1)+'</td><td class="px-3 py-2 font-medium">'+escapeHtml((r.student_name||'')+' '+(r.father_name||''))+'</td><td class="px-3 py-2"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(r.member_code||'—')+'</code></td><td class="px-3 py-2">'+(r.gender==='male'?'M':'F')+'</td><td class="px-3 py-2">'+attBadge(r.status)+'</td><td class="px-3 py-2 text-slate-400">'+(r.notes||'—')+'</td></tr>'
+            '<tr class="border-t border-slate-100 hover:bg-slate-50"><td class="px-3 py-2">'+(i+1)+'</td><td class="px-3 py-2 font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html((r.student_name||'')+' '+(r.father_name||''),r.photo_url,28):'')+'<span style="min-width:0">'+escapeHtml((r.student_name||'')+' '+(r.father_name||''))+'</span></span></td><td class="px-3 py-2"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(r.member_code||'—')+'</code></td><td class="px-3 py-2">'+(r.gender==='male'?'M':'F')+'</td><td class="px-3 py-2">'+attBadge(r.status)+'</td><td class="px-3 py-2 text-slate-400">'+(r.notes||'—')+'</td></tr>'
         ).join('');
     });
 }
@@ -4138,7 +4282,7 @@ function searchMemberAtt() {
         document.getElementById('attMemResults').style.display = 'block';
         document.getElementById('attMemDetail').style.display = 'none';
         document.getElementById('attMemResults').innerHTML = '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">' +
-            d.members.map(m => '<div class="panel p-3 cursor-pointer hover:shadow-md transition" onclick="viewMemberAtt('+m.id+')"><div class="flex items-center gap-2"><div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold '+(m.gender==='male'?'bg-blue-100 text-blue-600':'bg-pink-100 text-pink-600')+'">'+escapeHtml((m.student_name||'?').charAt(0))+'</div><div><div class="text-xs font-semibold text-slate-700">'+escapeHtml(m.student_name+' '+m.father_name)+'</div><div class="text-[10px] text-slate-400">'+(m.member_code||'—')+' · '+statusBadge(m.status)+'</div></div></div></div>').join('') +
+            d.members.map(m => '<div class="panel p-3 cursor-pointer hover:shadow-md transition" onclick="viewMemberAtt('+m.id+')"><div class="flex items-center gap-2">'+(window.TgAvatar?TgAvatar.html(m.student_name+' '+m.father_name,m.photo_url,32):'')+'<div style="min-width:0"><div class="text-xs font-semibold text-slate-700">'+escapeHtml(m.student_name+' '+m.father_name)+'</div><div class="text-[10px] text-slate-400">'+(m.member_code||'—')+' · '+statusBadge(m.status)+'</div></div></div></div>').join('') +
             '</div>';
     });
 }
@@ -4155,7 +4299,7 @@ function viewMemberAtt(memberId) {
         document.getElementById('attMemResults').style.display = 'none';
         document.getElementById('attMemDetail').style.display = 'block';
         document.getElementById('attMemDetail').innerHTML =
-            '<div class="panel p-4 mb-3"><div class="flex items-center gap-3 mb-3"><div class="w-12 h-12 rounded-full flex items-center justify-center text-lg font-bold '+(m.gender==='male'?'bg-blue-100 text-blue-600':'bg-pink-100 text-pink-600')+'">'+escapeHtml((m.student_name||'?').charAt(0))+'</div><div><h4 class="font-bold text-slate-800">'+escapeHtml(m.student_name+' '+m.father_name+(m.grandfather_name?' '+m.grandfather_name:''))+'</h4><div class="text-xs text-slate-400">'+(m.member_code||'—')+' · '+(m.age_group||'')+' · '+(m.phone_number||'No phone')+' · '+statusBadge(m.status)+'</div></div></div>' +
+            '<div class="panel p-4 mb-3"><div class="flex items-center gap-3 mb-3">'+(window.TgAvatar?TgAvatar.html(m.student_name+' '+m.father_name,m.photo_url,48):'')+'<div style="min-width:0"><h4 class="font-bold text-slate-800">'+escapeHtml(m.student_name+' '+m.father_name+(m.grandfather_name?' '+m.grandfather_name:''))+'</h4><div class="text-xs text-slate-400">'+(m.member_code||'—')+' · '+(m.age_group||'')+' · '+(m.phone_number||'No phone')+' · '+statusBadge(m.status)+'</div></div></div>' +
             '<div class="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3">' +
             '<div style="background:#f0fdf4;padding:8px;border-radius:10px;text-align:center"><div style="font-size:16px;font-weight:700;color:#16a34a">'+st.present+'</div><div style="font-size:9px;color:#16a34a">Present</div></div>' +
             '<div style="background:#fee2e2;padding:8px;border-radius:10px;text-align:center"><div style="font-size:16px;font-weight:700;color:#dc2626">'+st.absent+'</div><div style="font-size:9px;color:#dc2626">Absent</div></div>' +
@@ -4204,7 +4348,7 @@ function loadAtRisk() {
         countEl.innerHTML = '<span class="font-semibold text-red-600">' + ms.length + '</span> ' + escapeHtml(d.department_label) + ' members below ' + d.threshold + '% in ' + escapeHtml(d.month_label_am) + ' (' + escapeHtml(d.month_label) + ') · at least ' + d.min_sessions + ' sessions · rate = (present + excused + 0.5 × late) ÷ sessions';
         listEl.innerHTML = ms.length === 0 ? '<div class="text-center py-8 text-emerald-500 text-xs"><i class="fa-solid fa-check-circle text-2xl mb-2"></i><p>No member is below the threshold this month.</p></div>' :
             '<table class="w-full text-xs"><thead class="sticky top-0 bg-slate-50"><tr><th class="px-2 py-1.5 text-left">Name</th><th class="px-2 py-1.5">Code</th><th class="px-2 py-1.5">' + (dept === 'edu' ? 'Class' : 'Section') + '</th><th class="px-2 py-1.5">Sessions</th><th class="px-2 py-1.5">Present</th><th class="px-2 py-1.5">Absent</th><th class="px-2 py-1.5">Rate</th><th class="px-2 py-1.5">Warnings</th><th class="px-2 py-1.5">Status</th><th class="px-2 py-1.5">Action</th></tr></thead><tbody>' +
-            ms.map(m => '<tr class="border-t border-slate-100 hover:bg-red-50"><td class="px-2 py-1.5 font-medium">'+escapeHtml(m.student_name+' '+m.father_name)+'</td><td class="px-2 py-1.5"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(m.member_code||'—')+'</code></td><td class="px-2 py-1.5 text-center">'+escapeHtml(m.group||'—')+'</td><td class="px-2 py-1.5 text-center">'+(m.sessions||0)+'</td><td class="px-2 py-1.5 text-center text-emerald-600">'+(m.present_days||0)+'</td><td class="px-2 py-1.5 text-center text-red-600 font-bold">'+(m.absent_days||0)+'</td><td class="px-2 py-1.5 text-center" style="color:'+(m.band==='low'?'#dc2626':'#d97706')+'">'+(m.rate==null?'—':m.rate+'%')+'</td><td class="px-2 py-1.5 text-center">'+(m.open_warnings>0?'<a class="text-orange-600 hover:underline" href="/admin/attendance_warnings.php?department='+dept+'&member_id='+m.id+'">'+m.open_warnings+' open</a>':'—')+'</td><td class="px-2 py-1.5 text-center">'+statusBadge(m.status)+(m.department_status==='inactive'?' <span class="text-[10px] text-slate-400">(inactive in dept.)</span>':'')+'</td><td class="px-2 py-1.5 text-center"><button onclick="quickStatusChange('+parseInt(m.id,10)+','+jsArg(m.student_name)+','+jsArg(m.status)+')" class="text-[10px] px-2 py-1 bg-amber-100 text-amber-700 rounded-lg hover:bg-amber-200"><i class="fa-solid fa-pen"></i></button></td></tr>').join('') +
+            ms.map(m => '<tr class="border-t border-slate-100 hover:bg-red-50"><td class="px-2 py-1.5 font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(m.student_name+' '+m.father_name,m.photo_url,28):'')+'<span style="min-width:0">'+escapeHtml(m.student_name+' '+m.father_name)+'</span></span></td><td class="px-2 py-1.5"><code class="text-[10px] bg-slate-100 px-1 rounded">'+(m.member_code||'—')+'</code></td><td class="px-2 py-1.5 text-center">'+escapeHtml(m.group||'—')+'</td><td class="px-2 py-1.5 text-center">'+(m.sessions||0)+'</td><td class="px-2 py-1.5 text-center text-emerald-600">'+(m.present_days||0)+'</td><td class="px-2 py-1.5 text-center text-red-600 font-bold">'+(m.absent_days||0)+'</td><td class="px-2 py-1.5 text-center" style="color:'+(m.band==='low'?'#dc2626':'#d97706')+'">'+(m.rate==null?'—':m.rate+'%')+'</td><td class="px-2 py-1.5 text-center">'+(m.open_warnings>0?'<a class="text-orange-600 hover:underline" href="/admin/attendance_warnings.php?department='+dept+'&member_id='+m.id+'">'+m.open_warnings+' open</a>':'—')+'</td><td class="px-2 py-1.5 text-center">'+statusBadge(m.status)+(m.department_status==='inactive'?' <span class="text-[10px] text-slate-400">(inactive in dept.)</span>':'')+'</td><td class="px-2 py-1.5 text-center"><button onclick="quickStatusChange('+parseInt(m.id,10)+','+jsArg(m.student_name)+','+jsArg(m.status)+')" class="text-[10px] px-2 py-1 bg-amber-100 text-amber-700 rounded-lg hover:bg-amber-200"><i class="fa-solid fa-pen"></i></button></td></tr>').join('') +
             '</tbody></table>';
     });
 }
@@ -4217,7 +4361,7 @@ function searchForStatus() {
         document.getElementById('attStatusResults').innerHTML = d.members.length === 0 ? '<p class="text-xs text-slate-400 text-center py-4">No members found</p>' :
             '<div class="space-y-2">' + d.members.map(m =>
                 '<div class="flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition">' +
-                '<div class="flex items-center gap-2"><div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold '+(m.gender==='male'?'bg-blue-100 text-blue-600':'bg-pink-100 text-pink-600')+'">'+escapeHtml((m.student_name||'?').charAt(0))+'</div>' +
+                '<div class="flex items-center gap-2">'+(window.TgAvatar?TgAvatar.html(m.student_name+' '+m.father_name,m.photo_url,32):'')+'<div style="min-width:0">' +
                 '<div><div class="text-xs font-semibold text-slate-700">'+escapeHtml(m.student_name+' '+m.father_name)+'</div><div class="text-[10px] text-slate-400">'+(m.member_code||'—')+' · '+(m.age_group||'')+'</div></div></div>' +
                 '<div class="flex items-center gap-2">'+statusBadge(m.status)+
                 '<button onclick="quickStatusChange('+parseInt(m.id,10)+','+jsArg(m.student_name+' '+m.father_name)+','+jsArg(m.status)+')" class="px-3 py-1.5 bg-violet-100 text-violet-700 rounded-lg text-[10px] font-semibold hover:bg-violet-200"><i class="fa-solid fa-pen mr-1"></i>Change</button></div></div>'
@@ -4463,6 +4607,10 @@ document.addEventListener('DOMContentLoaded', function() {
 <div id="imageViewerOverlay" class="fixed inset-0 z-[100] bg-slate-900/95 hidden items-center justify-center backdrop-blur-sm">
     <div id="img-container" class="w-full h-full flex items-center justify-center cursor-grab overflow-hidden relative">
         <img id="viewer-img" src="" class="max-w-[90%] max-h-[90%] shadow-2xl transition-transform duration-100 ease-out" draggable="false">
+        <div id="viewer-empty" class="hidden flex flex-col items-center justify-center gap-3 text-slate-300 select-none pointer-events-none">
+            <i class="fas fa-user text-5xl opacity-70"></i>
+            <div class="text-sm tracking-wide">No image is uploaded</div>
+        </div>
     </div>
 
     <div class="fixed bottom-8 left-1/2 -translate-x-1/2 bg-slate-800/90 backdrop-blur border border-white/10 rounded-full px-4 py-2 flex items-center gap-4 shadow-xl z-[101]">

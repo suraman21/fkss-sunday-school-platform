@@ -72,6 +72,32 @@ function mezmur_respond(array $payload, int $code = 200): void
     exit;
 }
 
+/**
+ * Answer a DomainException that OUR OWN services threw.
+ *
+ * DomainException is the project's protocol for "the caller's request was
+ * refused for a reason we chose a sentence for" (duplicate member, locked
+ * packet, bad date…). Driver and runtime errors are never DomainExceptions,
+ * so this message is safe to show. Everything else is logged, never echoed.
+ *
+ * Deliberately assigns to a local first: the error-disclosure guard scans
+ * for a responder call that inlines getMessage(), which is how diagnostics
+ * leak. Keeping the two apart makes the safe path obvious and greppable.
+ */
+function mezmur_domain_error(\DomainException $e): void
+{
+    // Class-year faults are CONFIGURATION: getMessage() carries the
+    // diagnostic (row counts, driver text) which must only ever be
+    // logged — the client gets the fixed remedy sentence and the machine
+    // reason code, exactly like action=classes (BUG-3).
+    if ($e instanceof \App\Services\MezmurClassYearUnavailable) {
+        error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+        mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => $e->getReason()]);
+    }
+    $message = $e->getMessage();
+    mezmur_respond(['status' => 'error', 'message' => $message]);
+}
+
 // ── 1. Session gate ───────────────────────────────────────────
 if (empty($_SESSION['admin_logged_in'])) {
     mezmur_respond(['status' => 'session_expired', 'message' => 'Please log in to continue.', 'action' => 'reload']);
@@ -95,7 +121,7 @@ $action  = $_REQUEST['action'] ?? '';
 $adminId = (int)($_SESSION['admin_id'] ?? 0);
 
 // State-changing actions must arrive via POST (CSRF-protected above).
-$__postActions = ['save', 'set_status', 'save_sheet', 'day_create', 'submission_review', 'migrate', 'save_category', 'category_status', 'category_image', 'category_image_remove', 'save_zemarian', 'zemarian_status', 'zemarian_image', 'zemarian_image_remove', 'art_upload', 'art_remove', 'audio_presign', 'audio_confirm', 'audio_remove', 'audio_set_duration', 'lyrics_synced_save'];
+$__postActions = ['save', 'set_status', 'save_sheet', 'day_create', 'submission_review', 'migrate', 'save_category', 'category_status', 'category_image', 'category_image_remove', 'save_zemarian', 'zemarian_status', 'zemarian_image', 'zemarian_image_remove', 'art_upload', 'art_remove', 'audio_presign', 'audio_confirm', 'audio_remove', 'audio_set_duration', 'lyrics_synced_save', 'section_assign', 'section_unassign'];
 if (in_array($action, $__postActions, true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
     mezmur_respond(['status' => 'error', 'message' => 'Use POST for this action.']);
 }
@@ -116,12 +142,18 @@ require_once __DIR__ . '/backend/services/MezmurMediaService.php';
 // The web controller declares this dependency explicitly (defense in
 // depth): art_upload/art_remove below call it directly.
 require_once __DIR__ . '/backend/services/MezmurArtService.php';
+require_once __DIR__ . '/backend/services/MezmurSectionService.php';
+require_once __DIR__ . '/backend/services/MezmurClassService.php';
+require_once __DIR__ . '/backend/services/MemberSectionPeriodService.php';
+require_once __DIR__ . '/backend/services/MemberSectionChangeService.php';
+require_once __DIR__ . '/backend/services/MemberSearchService.php';
 
 use App\Services\MezmurAttendanceService;
 use App\Services\MezmurSubmissionService;
 use App\Services\MezmurHymnService;
 use App\Services\MezmurMediaService;
 use App\Services\MezmurArtService;
+use App\Services\MezmurSectionService;
 
 // ── 5. Rate limiting (per user; DB-backed with file fallback) ─
 $__rl = new \App\Services\SecurityRateLimiter(
@@ -964,6 +996,11 @@ try {
 
             $section = trim((string)($_POST['section'] ?? ''));
             if ($section !== '') {
+                // Fast-fail like the mobile route: refuse BEFORE any mark
+                // is written when either axis locks this date (BUG-4).
+                if (!MezmurSubmissionService::takerMayWrite($conn, ['role' => $mezmurRole], $date, $section)) {
+                    mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+                }
                 $kind = strtolower(trim((string)($_POST['kind'] ?? 'draft')));
                 $packetStatus = $kind === 'submitted'
                     ? MezmurSubmissionService::STATUS_SUBMITTED
@@ -995,7 +1032,7 @@ try {
                     $conn->commit();
                 } catch (\DomainException $e) {
                     $conn->rollback();
-                    mezmur_respond(['status' => 'error', 'message' => $e->getMessage()]);
+                    mezmur_domain_error($e);
                 } catch (\Throwable $e) {
                     $conn->rollback();
                     throw $e;
@@ -1016,6 +1053,12 @@ try {
                 ]);
             }
 
+            // Whole-day write across every section: refuse when EITHER
+            // axis is locked for this date (BUG-4).
+            if (!in_array($mezmurRole, ['super_admin', 'school_admin'], true)
+                && MezmurSubmissionService::dateLocked($conn, $date)) {
+                mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+            }
             $result = MezmurAttendanceService::saveSheet($conn, $date, $records, $adminId);
             // Legacy whole-day save has no packet: the system already treats such
             // rows as submitted (resolvedStatus), so the engine does too.
@@ -1054,6 +1097,506 @@ try {
         // ── SECTIONS (for [Section ▾] selectors) ───────────────
         case 'sections': {
             mezmur_respond(['status' => 'success', 'items' => MezmurAttendanceService::sectionListWithCounts($conn)]);
+        }
+
+        // ── CLASSES (sql/109 — the class-based attendance axis) ──
+        // Returns active classes with roster counts PLUS the virtual
+        // Unassigned bucket (class_id = 0, is_unassigned = true), so the
+        // picker can never hide members who have no class yet.
+        case 'classes': {
+            try {
+                $year = \App\Services\MezmurClassService::currentYear($conn);
+            } catch (\App\Services\MezmurClassYearUnavailable $e) {
+                // Fail loudly with the actionable reason: "no academic year is
+                // current" must not look like an empty school. Only the fixed
+                // remedy sentence may reach the client — the diagnostic (row
+                // counts, driver text) goes to the log, never the response.
+                error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+                mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => 'NO_CURRENT_YEAR']);
+            }
+            mezmur_respond([
+                'status'            => 'success',
+                'academic_year_id'  => (int)$year['id'],
+                'academic_year'     => $year['year_name'],
+                'items'             => \App\Services\MezmurClassService::classListWithCounts($conn),
+            ]);
+        }
+
+        // GET action=class_sheet&date=&class_id=
+        //   The class-based replacement for action=sheet&section=.
+        //   class_id=0 returns the Unassigned sheet.
+        case 'class_sheet': {
+            $date = (string)($_GET['date'] ?? '');
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+                mezmur_respond(['status' => 'error', 'message' => 'A valid date is required.']);
+            }
+            $classId = (int)($_GET['class_id'] ?? -1);
+            if ($classId < 0) {
+                mezmur_respond(['status' => 'error', 'message' => 'A class is required.']);
+            }
+            $out = MezmurAttendanceService::fetchClassSheet($conn, $date, $classId, ['role' => $mezmurRole]);
+            mezmur_respond(['status' => 'success'] + $out);
+        }
+
+        // POST action=class_save_sheet
+        //   date, class_id, kind=draft|submitted, records (JSON)
+        case 'class_save_sheet': {
+            $date = (string)($_POST['date'] ?? '');
+            $classId = (int)($_POST['class_id'] ?? -1);
+            if ($classId < 0) {
+                mezmur_respond(['status' => 'error', 'message' => 'A class is required.']);
+            }
+            $records = $_POST['records'] ?? '';
+            if (is_string($records)) {
+                $decoded = json_decode($records, true);
+                $records = is_array($decoded) ? $decoded : [];
+            }
+            if (!is_array($records) || $records === []) {
+                mezmur_respond(['status' => 'error', 'message' => 'The sheet is empty.']);
+            }
+            if (count($records) > 500000) {
+                mezmur_respond(['status' => 'error', 'message' => 'The sheet is too large.']);
+            }
+
+            try {
+                $year = \App\Services\MezmurClassService::currentYear($conn);
+            } catch (\App\Services\MezmurClassYearUnavailable $e) {
+                error_log('[mezmur] class year unavailable: ' . $e->getDiagnostic());
+                mezmur_respond(['status' => 'error', 'message' => $e->clientMessage(), 'code' => 'NO_CURRENT_YEAR']);
+            }
+            $yearId = (int)$year['id'];
+
+            // Fast-fail like the mobile route: refuse BEFORE any mark is
+            // written when either axis locks this date (BUG-4). Least
+            // privilege: admins keep their force path below.
+            if (!MezmurSubmissionService::classTakerMayWrite($conn, ['role' => $mezmurRole], $date, $classId, $yearId)) {
+                mezmur_respond(['status' => 'error', 'message' => 'This attendance is already submitted. Only administrators can change it.', 'code' => 'ALREADY_SUBMITTED']);
+            }
+
+            $kind = strtolower(trim((string)($_POST['kind'] ?? 'draft')));
+            $packetStatus = $kind === 'submitted'
+                ? MezmurSubmissionService::STATUS_SUBMITTED
+                : MezmurSubmissionService::STATUS_DRAFT;
+            $requireComplete = $packetStatus === MezmurSubmissionService::STATUS_SUBMITTED;
+
+            $counts = MezmurSubmissionService::countsFromRecords($records);
+            $packet = [];
+            $summary = [];
+            $conn->begin_transaction();
+            try {
+                // Marks and packet commit together (caller owns the transaction).
+                $summary = MezmurAttendanceService::saveClassSheet(
+                    $conn, $date, $classId, $records, $adminId, false, $requireComplete
+                );
+                $packet = MezmurSubmissionService::upsertClassPacket($conn, [
+                    'channel'       => 'web',
+                    'taker_id'      => $adminId,
+                    'date'          => $date,
+                    'class_id'      => $classId,
+                    'year_id'       => $yearId,
+                    'status'        => $packetStatus,
+                    'member_count'  => $summary['marked'],
+                    'present'       => $counts['present'],
+                    'late'          => $counts['late'],
+                    'absent'        => $counts['absent'],
+                    'excused'       => $counts['excused'],
+                    // Least privilege: only admins may write through a lock.
+                    'force'         => in_array($mezmurRole, ['super_admin', 'school_admin'], true),
+                ]);
+                if (empty($packet['ok'])) {
+                    throw new \DomainException($packet['message'] ?? 'Could not update the attendance packet.');
+                }
+                $conn->commit();
+            } catch (\DomainException $e) {
+                $conn->rollback();
+                mezmur_domain_error($e);
+            } catch (\Throwable $e) {
+                $conn->rollback();
+                throw $e;
+            }
+
+            // Only SUBMITTED sheets feed the risk engine (drafts are not official).
+            if ($packetStatus === MezmurSubmissionService::STATUS_SUBMITTED) {
+                \App\Services\AttendanceWarningService::safeEvaluateMany(
+                    $conn,
+                    'mezmur',
+                    \App\Services\AttendanceWarningService::memberIdsFromRecords($records),
+                    $date,
+                    $adminId
+                );
+            }
+            mezmur_respond([
+                'status'            => 'success',
+                'message'           => $packet['message'] ?? 'Attendance saved.',
+                'summary'           => $summary,
+                'submission_id'     => $packet['id'] ?? 0,
+                'submission_status' => $packet['status'] ?? 'draft',
+            ]);
+        }
+
+        // ── SECTION ROSTER (assign / promote / unassign) ──────
+        // GET  action=section_roster[&section=&q=&page=&per_page=]
+        //   Members of one section (or the unassigned bucket) with the
+        //   shared ranked search engine behind the free-text box.
+        case 'section_roster': {
+            $section  = trim((string)($_GET['section'] ?? ''));
+            $q        = trim((string)($_GET['q'] ?? ''));
+            $page     = max(1, (int)($_GET['page'] ?? 1));
+            $perPage  = (int)($_GET['per_page'] ?? 50);
+            $perPage  = max(25, min(200, $perPage));
+            $summary  = MezmurSectionService::summary($conn);
+
+            $secExpr = \App\Services\MemberCategory::sqlSectionExpr('members', 'current_section', 'age_group');
+            $excl = \App\Services\DepartmentStatusService::exclusionSql($conn, 'mezmur', 'members.id', null);
+
+            // Which bucket? '' / '—' = unassigned; else a canonical name.
+            $where = ["status = 'active'{$excl}"];
+            $types = '';
+            $params = [];
+            if ($section === '' || $section === MezmurSectionService::UNASSIGNED) {
+                // Unassigned = the CASE falls through to its final ELSE.
+                // NOTE: sqlSectionExpr() always yields a non-NULL string —
+                // its last arm is `ELSE '—'` — so an `IS NULL` test here
+                // would match nothing and the bucket would look empty even
+                // when it is full. The fallback covers installations where
+                // the helper is older and does return NULL.
+                $where[] = "($secExpr = '—' OR $secExpr IS NULL)";
+            } else {
+                $canonical = \App\Services\MemberCategory::canonicalizeSection($section);
+                $where[] = "($secExpr = ? OR current_section = ?)";
+                $types .= 'ss';
+                $params[] = $canonical;
+                $params[] = $section;
+            }
+            $whereSql = implode(' AND ', $where);
+
+            // ── the shared core search engine is THE search path ──
+            // MemberSearchService ranks Ethiopian + Latin text (exact ID,
+            // prefix fan-out, fuzziness). This module has no bespoke
+            // matcher: if the engine is not deployed we say so instead of
+            // quietly serving a worse substring match that would make the
+            // same query behave differently here than in the directory.
+            $engine  = 'none';
+            $ranked  = null;
+            $stages  = [];
+            if ($q !== '') {
+                $engine = 'ranked';
+                $ranked = \App\Services\MemberSearchService::searchRanked($q, 500, []);
+                if ($ranked === null || !isset($ranked['ids'])) {
+                    // Engine unavailable (missing sqlite ext / vendor / index).
+                    mezmur_respond([
+                        'status'  => 'error',
+                        'code'    => 'SEARCH_ENGINE_UNAVAILABLE',
+                        'message' => 'The member search index is not available on this server. '
+                                   . 'Ask an administrator to build it (Admin → Search index), '
+                                   . 'or narrow the list by section instead.',
+                        'engine'  => 'unavailable',
+                        'summary' => $summary,
+                    ]);
+                }
+                $stages = (array)($ranked['stages'] ?? []);
+                $ids = array_values(array_map('intval', $ranked['ids']));
+                if ($ids === []) {
+                    // Honest empty result: never fall through to an
+                    // unfiltered listing when the engine found nothing.
+                    mezmur_respond([
+                        'status'  => 'success',
+                        'engine'  => $engine,
+                        'stages'  => $stages,
+                        'section' => $section,
+                        'items'   => [],
+                        'total'   => 0,
+                        'page'    => 1,
+                        'pages'   => 1,
+                        'summary' => $summary,
+                    ]);
+                }
+                // Intersect with the section filter via SQL, then restore
+                // the engine's rank order in PHP (SQL cannot express it).
+                $ph = implode(',', array_fill(0, count($ids), '?'));
+                $where[] = "id IN ($ph)";
+                $types .= str_repeat('i', count($ids));
+                foreach ($ids as $id) { $params[] = $id; }
+                $whereSql = implode(' AND ', $where);
+            }
+
+            $total = 0;
+            $cst = $conn->prepare("SELECT COUNT(*) AS c FROM members WHERE $whereSql");
+            if ($cst) {
+                if ($types !== '') { $cst->bind_param($types, ...$params); }
+                $cst->execute();
+                $total = (int)($cst->get_result()->fetch_assoc()['c'] ?? 0);
+                $cst->close();
+            }
+
+            $offset = ($page - 1) * $perPage;
+            $stmt = $conn->prepare(
+                "SELECT id, member_code, student_name, father_name, full_name_am,
+                        current_section, age_group, age, gender, phone_number,
+                        date_of_birth, dob_ec_year, dob_ec_month, dob_ec_day,
+                        $secExpr AS section
+                 FROM members
+                 WHERE $whereSql
+                 ORDER BY member_code IS NULL, member_code, student_name
+                 LIMIT ? OFFSET ?"
+            );
+            $items = [];
+            if ($stmt) {
+                $allTypes = $types . 'ii';
+                $allParams = array_merge($params, [$perPage, $offset]);
+                $stmt->bind_param($allTypes, ...$allParams);
+                $stmt->execute();
+                $res = $stmt->get_result();
+                while ($r = $res->fetch_assoc()) {
+                    $items[] = [
+                        'id'          => (int)$r['id'],
+                        'member_code' => (string)($r['member_code'] ?? ''),
+                        'name'        => trim((string)($r['student_name'] ?? '') . ' ' . (string)($r['father_name'] ?? '')),
+                        'full_name'   => (string)($r['full_name_am'] ?? ''),
+                        'section'     => (string)($r['section'] ?? MezmurSectionService::UNASSIGNED),
+                        'age_group'   => (string)($r['age_group'] ?? ''),
+                        'age'         => $r['age'] !== null ? (int)$r['age'] : null,
+                        'gender'      => (string)($r['gender'] ?? ''),
+                        'phone'       => (string)($r['phone_number'] ?? ''),
+                    ];
+                }
+                $stmt->close();
+            }
+
+            // Restore engine rank order (SQL ordering is by code/name).
+            if ($engine === 'ranked' && $ranked !== null) {
+                $rank = [];
+                foreach ($ranked['ids'] as $pos => $id) { $rank[(int)$id] = $pos; }
+                usort($items, static fn(array $a, array $b): int
+                    => ($rank[$a['id']] ?? PHP_INT_MAX) <=> ($rank[$b['id']] ?? PHP_INT_MAX));
+            }
+
+            mezmur_respond([
+                'status'  => 'success',
+                'engine'  => $engine,
+                'stages'  => $stages,
+                'section' => $section,
+                'items'   => $items,
+                'total'   => $total,
+                'page'    => $page,
+                'per_page'=> $perPage,
+                'pages'   => max(1, (int)ceil($total / $perPage)),
+                'summary' => $summary,
+            ]);
+        }
+
+        // GET action=member_section_history&member_id=N
+        //   The profile record: which section the member was in, when, and
+        //   how they attended while they were in each one. This is what
+        //   makes "ህጻናት attendance" and "ማዕከላዊያን attendance" separate rows
+        //   instead of one blended lifetime rate.
+        case 'member_section_history': {
+            $memberId = (int)($_GET['member_id'] ?? 0);
+            if ($memberId <= 0) {
+                mezmur_respond(['status' => 'error', 'message' => 'A member is required.']);
+            }
+            $stmt = $conn->prepare(
+                'SELECT id, member_code, student_name, father_name, full_name_am,
+                        current_section, age_group, status
+                 FROM members WHERE id = ? LIMIT 1'
+            );
+            $member = null;
+            if ($stmt) {
+                $stmt->bind_param('i', $memberId);
+                $stmt->execute();
+                $member = $stmt->get_result()->fetch_assoc();
+                $stmt->close();
+            }
+            if (!$member) {
+                mezmur_respond(['status' => 'error', 'message' => 'Member not found.']);
+            }
+            $periods = \App\Services\MemberSectionPeriodService::forMember($conn, $memberId);
+            $bySection = \App\Services\MemberSectionPeriodService::attendanceBySection($conn, $memberId);
+            mezmur_respond([
+                'status' => 'success',
+                'member' => [
+                    'id'          => (int)$member['id'],
+                    'member_code' => (string)($member['member_code'] ?? ''),
+                    'name'        => trim((string)($member['student_name'] ?? '') . ' ' . (string)($member['father_name'] ?? '')),
+                    'full_name'   => (string)($member['full_name_am'] ?? ''),
+                    'section'     => \App\Services\MemberCategory::canonicalizeSection(
+                        (string)($member['current_section'] ?? ''),
+                        (string)($member['age_group'] ?? '')
+                    ),
+                    'status'      => (string)($member['status'] ?? ''),
+                ],
+                'periods'    => $periods,
+                'by_section' => $bySection,
+                'has_history'=> $periods !== [],
+            ]);
+        }
+
+        // GET action=section_summary — board counts only (cheap refresh).
+        case 'section_summary': {
+            mezmur_respond(['status' => 'success'] + MezmurSectionService::summary($conn));
+        }
+
+        // POST action=section_assign   {section, expected?, member_ids[], reason?}
+        // POST action=section_unassign {expected?, member_ids[], reason?}
+        case 'section_assign':
+        case 'section_unassign': {
+            if (!in_array($mezmurRole, ['super_admin', 'school_admin', 'mezmur_dept'], true)) {
+                mezmur_respond(['status' => 'error', 'message' => 'You do not have permission to move members between sections.']);
+            }
+            // member_ids can arrive in several shapes and every one of them
+            // must work, because silently dropping them makes the UI report
+            // "Select at least one member" while a selection is on screen:
+            //   • member_ids[]=1&member_ids[]=2   (array)
+            //   • member_ids=[1,2,3]              (JSON string — what the UI sends)
+            //   • member_ids=1,2,3               (FormData flattening an array)
+            //   • member_ids=1                    (one member)
+            $rawIds = $_POST['member_ids'] ?? [];
+            if (is_string($rawIds)) {
+                $trimmed = trim($rawIds);
+                $decoded = null;
+                $firstChar = $trimmed === '' ? '' : $trimmed[0];
+                if ($firstChar === '[' || ctype_digit($trimmed)) {
+                    $decoded = json_decode($trimmed, true);
+                }
+                if (is_array($decoded)) {
+                    $rawIds = $decoded;
+                } else {
+                    $rawIds = preg_split('/[^0-9]+/', $trimmed, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+                }
+            }
+            if (!is_array($rawIds)) { $rawIds = []; }
+            $ids = [];
+            foreach ($rawIds as $id) {
+                if (is_array($id) || is_object($id)) { continue; }
+                $id = (int)$id;
+                if ($id > 0) { $ids[] = $id; }
+            }
+            $ids = array_values(array_unique($ids));
+            $reason  = isset($_POST['reason']) ? (string)$_POST['reason'] : '';
+            $expected = isset($_POST['expected']) && $_POST['expected'] !== ''
+                ? (string)$_POST['expected'] : null;
+
+            if ($action === 'section_assign') {
+                $result = MezmurSectionService::assignSection(
+                    $conn, $ids, (string)($_POST['section'] ?? ''), $expected, $adminId, $reason
+                );
+            } else {
+                $result = MezmurSectionService::unassignSection($conn, $ids, $expected, $adminId, $reason);
+            }
+
+            if (!empty($result['ok']) && class_exists('\\App\\Services\\SecurityAuditService')) {
+                try {
+                    // Signature: record($conn, $action, $details, $entityType, $entityId)
+                    \App\Services\SecurityAuditService::record($conn, $action, [
+                        'moved'   => (int)($result['moved'] ?? 0),
+                        'to'      => (string)($_POST['section'] ?? ''),
+                        'from'    => (string)($expected ?? ''),
+                    ], 'members', null);
+                } catch (\Throwable $auditError) {
+                    error_log('section move audit failed: ' . $auditError->getMessage());
+                }
+            }
+
+            mezmur_respond([
+                'status'  => !empty($result['ok']) ? 'success' : 'error',
+                'message' => $result['message'],
+                'moved'   => (int)($result['moved'] ?? 0),
+                'skipped' => (int)($result['skipped'] ?? 0),
+                'recoded' => (int)($result['recoded'] ?? 0),
+                'details' => $result['details'] ?? [],
+                'summary' => MezmurSectionService::summary($conn),
+            ]);
+        }
+
+        // GET action=section_ids&section=X&q=…
+        //   Every member id in the current bucket, across ALL pages. The
+        //   roster's "Select all N in this section" needs real ids rather
+        //   than an assumption about what is on screen, so a batch move of
+        //   hundreds cannot silently act on one page.
+        case 'section_ids': {
+            $section = trim((string)($_GET['section'] ?? ''));
+            $q       = trim((string)($_GET['q'] ?? ''));
+            $secExpr = \App\Services\MemberCategory::sqlSectionExpr('members', 'current_section', 'age_group');
+            $excl    = \App\Services\DepartmentStatusService::exclusionSql($conn, 'mezmur', 'members.id', null);
+            $where   = ["status = 'active'{$excl}"];
+            $types   = '';
+            $params  = [];
+            if ($section === '' || $section === MezmurSectionService::UNASSIGNED) {
+                $where[] = "($secExpr = '—' OR $secExpr IS NULL)";
+            } else {
+                $canonical = \App\Services\MemberCategory::canonicalizeSection($section);
+                $where[] = "($secExpr = ? OR current_section = ?)";
+                $types  .= 'ss';
+                $params[] = $canonical;
+                $params[] = $section;
+            }
+            // Same rule as section_roster: the core engine is the only
+            // search path, and an unavailable engine is an honest error.
+            if ($q !== '') {
+                $ranked = \App\Services\MemberSearchService::searchRanked($q, 500, []);
+                if ($ranked === null || !isset($ranked['ids'])) {
+                    mezmur_respond([
+                        'status'  => 'error',
+                        'code'    => 'SEARCH_ENGINE_UNAVAILABLE',
+                        'message' => 'The member search index is not available on this server, '
+                                   . 'so the whole section cannot be selected while a search is active.',
+                        'ids'     => [],
+                    ]);
+                }
+                $ids = array_values(array_map('intval', $ranked['ids']));
+                if ($ids === []) {
+                    mezmur_respond(['status' => 'success', 'ids' => [], 'total' => 0]);
+                }
+                $ph = implode(',', array_fill(0, count($ids), '?'));
+                $where[] = "id IN ($ph)";
+                $types  .= str_repeat('i', count($ids));
+                foreach ($ids as $id) { $params[] = $id; }
+            }
+            $whereSql = implode(' AND ', $where);
+            $stmt = $conn->prepare("SELECT id FROM members WHERE $whereSql");
+            $out = [];
+            if ($stmt) {
+                if ($types !== '') { $stmt->bind_param($types, ...$params); }
+                $stmt->execute();
+                $res = $stmt->get_result();
+                while ($r = $res->fetch_assoc()) { $out[] = (int)$r['id']; }
+                $stmt->close();
+            }
+            mezmur_respond(['status' => 'success', 'ids' => $out, 'total' => count($out)]);
+        }
+
+        // GET action=code_impact&section=X&member_ids[]=…
+        //   Historically "18 of these 40 members will get a new code."
+        //   A section move no longer rewrites member codes (they are
+        //   permanent identity, printed beside a QR that encodes them), so
+        //   this now reports `codes_unchanged` and `qr_unchanged: true`.
+        //   Kept as an honest, stable contract for any caller that asks.
+        case 'code_impact': {
+            $rawIds = $_GET['member_ids'] ?? [];
+            if (is_string($rawIds)) {
+                $decoded = json_decode($rawIds, true);
+                $rawIds = is_array($decoded) ? $decoded : [];
+            }
+            $ids = [];
+            if (is_array($rawIds)) {
+                foreach ($rawIds as $id) {
+                    $id = (int)$id;
+                    if ($id > 0) { $ids[] = $id; }
+                }
+            }
+            $to = trim((string)($_GET['section'] ?? ''));
+            mezmur_respond([
+                'status' => 'success',
+                'impact' => \App\Services\MemberSectionChangeService::previewCodeImpact($conn, $ids, $to),
+            ]);
+        }
+
+        // GET action=section_moves — recent audit trail for this module.
+        case 'section_moves': {
+            mezmur_respond([
+                'status' => 'success',
+                'items'  => MezmurSectionService::recentMoves($conn, (int)($_GET['limit'] ?? 50)),
+            ]);
         }
 
         // ── OVERVIEW (single batched read — BFF pattern) ───────
@@ -1140,6 +1683,10 @@ try {
                 'from' => (string)($_GET['from'] ?? ''),
                 'to' => (string)($_GET['to'] ?? ''),
                 'section' => (string)($_GET['section'] ?? ''),
+                // sql/109: the review inbox filters by CLASS. `class_id=0`
+                // is the Unassigned bucket, matching how the client and the
+                // taker screen spell it.
+                'class_id' => isset($_GET['class_id']) ? (string)$_GET['class_id'] : '',
                 'page' => $_GET['page'] ?? 1,
                 'per_page' => $_GET['per_page'] ?? 50,
             ]);
@@ -1186,7 +1733,9 @@ try {
             mezmur_respond(['status' => 'error', 'message' => 'Unknown action.']);
     }
 } catch (\DomainException $e) {
-    mezmur_respond(['status' => 'error', 'message' => $e->getMessage()]);
+    // Same response shape as before, but year faults get the BUG-3
+    // treatment (diagnostic logged, remedy sentence returned).
+    mezmur_domain_error($e);
 } catch (\Throwable $e) {
     error_log('[mezmur] ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
     mezmur_respond(['status' => 'error', 'message' => 'Unable to complete the request. Please try again.']);

@@ -701,6 +701,7 @@ $csrfToken = generateCsrfToken();
     </div>
     
     <div id="toastContainer"></div>
+    <script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
     <script src="/admin/js/report_card.js?v=20261022s"></script>
     <script src="/admin/js/score_limit.js?v=20261022s"></script>
     <script src="/admin/js/view_only_marks.js?v=20261022t"></script>
@@ -938,7 +939,7 @@ $csrfToken = generateCsrfToken();
             tbody.innerHTML = students.map((s, i) => `
                 <tr>
                     <td>${i + 1}</td>
-                    <td class="font-medium">${escapeHtml(s.student_name + ' ' + s.father_name)}</td>
+                    <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html((s.student_name||'')+' '+(s.father_name||''),s.photo_url,28):''}<span style="min-width:0">${escapeHtml(s.student_name + ' ' + s.father_name)}</span></span></td>
                     <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code || '—')}</code></td>
                     <td><input type="number" class="grade-input" oninput="updateTeacherLiveGrading()" data-member-id="${s.member_id}" value="${s.score !== null ? s.score : ''}" min="0" max="${maxScore}" step="0.5" placeholder="—"></td>
                     <td><input type="text" class="form-input remarks-input" style="width:150px" data-member-id="${s.member_id}" value="${escapeHtml(s.remarks || '')}" placeholder="Remarks"></td>
@@ -1125,7 +1126,7 @@ $csrfToken = generateCsrfToken();
                 return `
                 <tr data-member-id="${s.member_id || s.id}">
                     <td>${i + 1}</td>
-                    <td class="font-medium">${escapeHtml((s.student_name || '') + ' ' + (s.father_name || ''))}${s.warning && s.warning.kind ? ' <span class="badge badge-warning" title="Open attendance warning (read-only)">' + escapeHtml(s.warning.kind === 'low_month' ? 'Low month' : (s.warning.stage || 'warning')) + '</span>' : ''}</td>
+                    <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html(((s.student_name||'')+' '+(s.father_name||'')).trim(),s.photo_url,28):''}<span style="min-width:0">${escapeHtml((s.student_name || '') + ' ' + (s.father_name || ''))}${s.warning && s.warning.kind ? ' <span class="badge badge-warning" title="Open attendance warning (read-only)">' + escapeHtml(s.warning.kind === 'low_month' ? 'Low month' : (s.warning.stage || 'warning')) + '</span>' : ''}</td>
                     <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code || '—')}</code></td>
                     <td class="text-center">
                         <div class="flex justify-center gap-2">
@@ -1235,7 +1236,7 @@ $csrfToken = generateCsrfToken();
             tbody.innerHTML = students.map((s, i) => `
                 <tr>
                     <td>${i + 1}</td>
-                    <td class="font-medium">${escapeHtml(s.student_name || '')}</td>
+                    <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html(s.student_name || '',s.photo_url,28):''}<span style="min-width:0">${escapeHtml(s.student_name || '')}</span></span></td>
                     <td>${escapeHtml(s.father_name || '')}</td>
                     <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code || '—')}</code></td>
                     <td><span class="chip ${s.gender === 'male' ? 'chip-info' : 'chip-success'}">${s.gender === 'male' ? 'M' : 'F'}</span></td>
@@ -1333,7 +1334,7 @@ $csrfToken = generateCsrfToken();
                         tbody.innerHTML = students.length ? students.map((s, i) => `
                             <tr>
                                 <td>${i+1}</td>
-                                <td class="font-medium">${escapeHtml((s.student_name||'')+ ' '+(s.father_name||''))}</td>
+                                <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html(((s.student_name||'')+' '+(s.father_name||'')).trim(),s.photo_url,28):''}<span style="min-width:0">${escapeHtml((s.student_name||'')+ ' '+(s.father_name||''))}</span></span></td>
                                 <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code||'—')}</code></td>
                                 <td><input type="number" class="grade-input submit-score" data-mid="${s.member_id}" data-name="${escapeHtml(((s.student_name||'')+' '+(s.father_name||'')).trim())}" min="0" max="${maxScore}" step="0.5" value="${s.score!==null&&s.score!==undefined?s.score:''}" placeholder="—"></td>
                                 <td><input type="text" class="form-input submit-remark" data-mid="${s.member_id}" style="width:120px" value="${escapeHtml(s.remarks||'')}" placeholder="Remark"></td>
@@ -1504,7 +1505,7 @@ $csrfToken = generateCsrfToken();
                             const attBar = s.attendance_rate || 0;
                             return `<tr>
                                 <td><span class="inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${s.rank<=3?'bg-amber-100 text-amber-800':'bg-slate-100 text-slate-600'}">${s.rank}</span></td>
-                                <td class="font-medium">${escapeHtml((s.student_name||'')+' '+(s.father_name||''))}</td>
+                                <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">${window.TgAvatar?TgAvatar.html(((s.student_name||'')+' '+(s.father_name||'')).trim(),s.photo_url,28):''}<span style="min-width:0">${escapeHtml((s.student_name||'')+' '+(s.father_name||''))}</span></span></td>
                                 <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code||'—')}</code></td>
                                 <td class="font-bold">${pct}%</td>
                                 <td><span class="px-2 py-0.5 rounded-md text-xs font-bold ${gCls}">${s.grade_letter||'—'}</span></td>

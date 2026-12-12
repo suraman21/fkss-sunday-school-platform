@@ -54,14 +54,24 @@ use SSMS\Acm\OfficeNetwork\OfficeNetworkSignal;
 use SSMS\Acm\Policy\AcmPolicy;
 use App\Services\PasswordPolicy;
 
+require_once __DIR__ . '/Otp.php';
+
 require_once dirname(__DIR__, 3) . '/admin/backend/services/PasswordPolicy.php';
 
 class ActivationService implements ActivationServiceContract
 {
-    /** Code TTLs in minutes (D3.2). */
-    public const CODE_TTL_MIN = ['activation' => 30, 'device_add' => 1440, 'reset' => 1440];
+    /**
+     * Code TTLs in minutes (D3.2).
+     *
+     * `activation` is 10 because it is a six-digit OTP: NIST SP 800-63B-4
+     * caps a transmitted secret at 10 minutes, and a code an officer read
+     * aloud is exactly that. `device_add` and `reset` keep the longer
+     * windows because they are still selector+secret (~39 bits) and are
+     * used by a member alone, without an officer in the room.
+     */
+    public const CODE_TTL_MIN = ['activation' => Otp::TTL_MIN, 'device_add' => 1440, 'reset' => 1440];
     /** Failures before a code burns (D3.2). */
-    public const CODE_MAX_ATTEMPTS = ['activation' => 5, 'device_add' => 10, 'reset' => 10];
+    public const CODE_MAX_ATTEMPTS = ['activation' => Otp::MAX_ATTEMPTS, 'device_add' => 10, 'reset' => 10];
     /** Grant TTL in minutes (D3.3: 15). */
     public const GRANT_TTL_MIN = 15;
     /** Per-(selector,IP) failures before throttling, inside the lazy window. */
@@ -172,12 +182,70 @@ class ActivationService implements ActivationServiceContract
             // unconsumed grant for this ticket + operation dies too.
             $this->tickets->revokeCeremonyGrants((int)$ticketId, $purposeValue, 'reissue');
 
-            $selector = '';
+            // An activation OTP reissue starts a clean attempt budget.
+            //
+            // The budget is deliberately per TICKET (sql/102), so a member
+            // cannot reset it by asking for another code -- that is what
+            // stops "reissue until the lock clears" from becoming the way
+            // to get unlimited guesses. But the office only reissues after
+            // a code has been burnt, and a burnt code has, by definition,
+            // spent the budget: the ticket expires, the office issues a
+            // fresh code, and the member still cannot use it for ten
+            // minutes, told "The code is invalid or expired" about a code
+            // that was correct and seconds old. The recovery path led
+            // straight back into the failure it exists to undo.
+            //
+            // The two cases are distinguishable, and that is the point: a
+            // member asking for a reissue of a code that has NOT burnt
+            // keeps their count (that is still reissue-until-lock), while a
+            // code the OFFICE issued from a burnt/expired ticket is a fresh
+            // start. Only the latter resets, and only for activation.
+            //
+            // Note this clears the per-TICKET rows for the ticket, not just
+            // this source: the person typing the new code may well be on a
+            // different phone or network than the one that burnt the old
+            // one, and the budget that matters is the ticket's.
+            // The reset applies ONLY when there was no live code to replace:
+            // $reissueOf is null exactly then, because the previous code has
+            // already been burnt or expired away and the office is handing
+            // out a fresh start. When a live code IS being replaced, the
+            // member is asking for another code, and the budget must carry
+            // over -- otherwise "keep asking until the lock clears" becomes
+            // unlimited guessing.
+            if ($purpose === CodePurpose::Activation && $reissueOf === null) {
+                $this->clearOtpAttemptsForTicket((int)$ticketId);
+            }
+
+            // NULL, not '', from the start: see the branch below. The
+            // initialiser has to agree with it, or a future edit that reads
+            // $selector before the loop reintroduces the empty-string row.
+            $selector = null;
             $secret = '';
             $codeId = 0;
+            // Activation is a six-digit OTP; the other purposes keep the
+            // selector+secret pair. Both live in the same row shape: for an
+            // OTP `selector` is NULL and `secret_hash` is the HMAC the
+            // (ticket-scoped) verifier can check. See Otp for why a 6-digit
+            // code cannot be its own lookup key.
+            $isOtp = $purpose === CodePurpose::Activation;
             for ($attempt = 0; $attempt < 5; $attempt++) {
-                $selector = CodeAlphabet::random(CodeAlphabet::SELECTOR_LEN);
-                $secret = CodeAlphabet::random(CodeAlphabet::SECRET_LEN);
+                $uuid = AcmPersonService::uuid4();
+                if ($isOtp) {
+                    // NULL, not ''. sql/103 makes the column nullable
+                    // precisely so this is expressible: `selector` is
+                    // NOT NULL UNIQUE, so writing '' meant the SECOND OTP
+                    // row in the whole database hit SQLSTATE 23000 and
+                    // every later issuance failed. MySQL's UNIQUE permits
+                    // many NULLs and only one ''. Activation has no
+                    // selector -- say so.
+                    $selector = null;
+                    $secret = Otp::generate();
+                    $storedHash = Otp::hash($secret, $uuid);
+                } else {
+                    $selector = CodeAlphabet::random(CodeAlphabet::SELECTOR_LEN);
+                    $secret = CodeAlphabet::random(CodeAlphabet::SECRET_LEN);
+                    $storedHash = password_hash($secret, PASSWORD_DEFAULT);
+                }
                 try {
                     $ins = $this->pdo->prepare(
                         'INSERT INTO acm_activation_codes'
@@ -188,13 +256,13 @@ class ActivationService implements ActivationServiceContract
                         . '  :max, \'active\', :prev)'
                     );
                     $ins->execute([
-                        ':uuid' => AcmPersonService::uuid4(),
+                        ':uuid' => $uuid,
                         ':t' => (int)$ticketId,
                         ':p' => (int)$ticket['person_id'],
                         ':purpose' => $purposeValue,
                         ':prefix' => CodeAlphabet::prefixFor($purpose),
                         ':sel' => $selector,
-                        ':hash' => password_hash($secret, PASSWORD_DEFAULT),
+                        ':hash' => $storedHash,
                         ':by' => $ctx->userId > 0 ? $ctx->userId : null,
                         ':max' => $maxAttempts,
                         ':prev' => $reissueOf,
@@ -202,6 +270,18 @@ class ActivationService implements ActivationServiceContract
                     $codeId = (int)$this->pdo->lastInsertId();
                     break;
                 } catch (\PDOException $e) {
+                    // 23000 on the selector UNIQUE key: regenerate and try
+                    // again. This is a real possibility only for the pair
+                    // form, where the selector is random with a ~10^9 space.
+                    //
+                    // For an OTP row the selector is NULL and UNIQUE
+                    // excludes NULLs, so this retry cannot mask a genuine
+                    // collision -- but do NOT let it silently swallow a
+                    // permanent failure either, which is exactly what an
+                    // earlier version of this comment claimed was
+                    // "harmless". It was not: with selector = '' every
+                    // attempt collided and the loop burned all five before
+                    // throwing a misleading "Code issuance failed."
                     if ($e->getCode() !== '23000' || $attempt === 4) {
                         throw $e;
                     }
@@ -315,12 +395,313 @@ class ActivationService implements ActivationServiceContract
     }
 
     // ------------------------------------------------------------
+    // verifyOtp (S12): redeem a 6-digit activation code, ticket-scoped.
+    // ------------------------------------------------------------
+    /**
+     * Verify a six-digit activation code for ONE ticket and mint a grant.
+     *
+     * THE SCOPE IS THE SECURITY. There is no "find the code by its value"
+     * step anywhere in here, because a hash of a 6-digit number is
+     * reversible by enumerating a million values. The caller must name the
+     * ticket, the comparison happens only against that ticket's live
+     * activation code, and the attempt budget is counted per ticket (see
+     * sql/102) so it survives a reissue.
+     *
+     * Both the ticket-wide total AND the per-source count must have room
+     * before a guess is evaluated:
+     *   - ticket total stops many addresses pooling guesses,
+     *   - per-source stops one address burning a victim's budget.
+     *
+     * On ANY failure the caller gets the same generic error, so a wrong
+     * digit, an expired code, a wrong ticket and a burnt ticket are
+     * indistinguishable from outside.
+     */
+    public function verifyOtp(string $otp, string $reference, RequestMeta $meta): ActivationGrant
+    {
+        $otp = Otp::normalize($otp);
+        if (!Otp::isValid($otp)) {
+            throw ActivationException::verifyFailed();
+        }
+        if (!$this->network->allows($meta->clientIp)) {
+            throw ActivationException::networkDenied();
+        }
+        $source = $this->otpSource($meta->clientIp);
+
+        $ticketId = $this->ticketIdByReference($reference);
+        if ($ticketId <= 0) {
+            // Unknown ticket: no row to burn, nothing recorded — recording
+            // would let anyone fill the attempts table with garbage. The
+            // API-level IP gate still applies. Timing is uniform because
+            // this returns before any comparison either way.
+            throw ActivationException::verifyFailed();
+        }
+
+        $this->pdo->beginTransaction();
+        try {
+            // Peek before comparing: a burnt ticket must not evaluate the
+            // guess at all, or the budget is decorative.
+            //
+            // A spent budget answers the SAME generic failure as an unknown
+            // reference, and that is deliberate. This used to throw
+            // rateLimited() here, which made the endpoint an existence
+            // oracle: a made-up reference returned code_invalid, while a
+            // real one that had spent its budget returned rate_limited. Two
+            // requests were enough to learn whether a reference exists —
+            // the exact thing the generic error is supposed to prevent.
+            //
+            // Nothing is lost by answering generically: the caller already
+            // cannot get in, and a person holding a genuinely burnt code
+            // learns it from the office, not from a distinct status.
+            if ($this->otpBudgetExhausted($ticketId, $source)) {
+                throw ActivationException::verifyFailed();
+            }
+
+            $code = $this->lockedOtpCode($ticketId);
+            $ticket = $this->tickets->getForUpdate($ticketId);
+            $ticketOk = $ticket !== null && $ticket['status'] === 'code_issued';
+
+            if ($code === null
+                || $code['status'] !== 'active'
+                || (int)$code['live'] !== 1
+                || !$ticketOk
+                || !Otp::verify($otp, (string)$code['secret_hash'], (string)$code['uuid'])
+            ) {
+                // One accounting path for every failure mode above, so the
+                // budget cannot be dodged by making the code expire instead
+                // of guessing wrong.
+                $this->failOtp($ticketId, $code, $source);
+            }
+
+            // Success: consume by compare-and-set, then mint, one txn.
+            $consume = $this->pdo->prepare(
+                'UPDATE acm_activation_codes SET status = \'consumed\', consumed_at = NOW()'
+                . ' WHERE id = :id AND status = \'active\''
+            );
+            $consume->execute([':id' => (int)$code['id']]);
+            if ($consume->rowCount() !== 1) {
+                // Lost a concurrent redemption: identical generic failure.
+                throw ActivationException::verifyFailed();
+            }
+
+            $grant = $this->mintGrant($code, CodePurpose::Activation->value);
+            $this->clearOtpAttempts($ticketId, $source);
+            $this->tickets->markGrantVerified($ticketId, [
+                'otp' => 'six-digit',
+                'grant_fp' => substr($grant['fingerprint'], 0, 6) . '...',
+            ]);
+            $this->pdo->commit();
+        } catch (ActivationException $e) {
+            // failOtp() commits its own accounting before throwing.
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+        return new ActivationGrant($grant['token'], CodePurpose::Activation, $grant['expires_at']);
+    }
+
+    /** The live activation code for a ticket, locked. Null when there is none. */
+    private function lockedOtpCode(int $ticketId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            // secret_hash is REQUIRED here: verify() compares against it a
+            // few lines below. It was missing from this list, so every
+            // correct OTP compared against null, failed as "invalid or
+            // expired", and was charged to the attempt budget like a wrong
+            // guess. Five correct entries revoked the code and burnt the
+            // ticket. The column list and its consumer have to move
+            // together; keep them adjacent.
+            'SELECT id, uuid, ticket_id, person_id, purpose, status, attempts, max_attempts, secret_hash,'
+            . ' (expires_at > NOW()) AS live'
+            . ' FROM acm_activation_codes'
+            . " WHERE ticket_id = :t AND purpose = 'activation' AND status = 'active'"
+            . ' ORDER BY id DESC LIMIT 1 FOR UPDATE'
+        );
+        $stmt->execute([':t' => $ticketId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Has either budget run out? Read, never consume: probing must not
+     * spend a guess.
+     */
+    private function otpBudgetExhausted(int $ticketId, string $source): bool
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT COALESCE(SUM(attempts), 0) AS total,'
+            . ' COALESCE(MAX(CASE WHEN source = :src THEN attempts ELSE 0 END), 0) AS mine'
+            . ' FROM acm_otp_attempts'
+            . ' WHERE ticket_id = :t'
+            . ' AND updated_at > DATE_SUB(NOW(), INTERVAL ' . (int)Otp::TTL_MIN . ' MINUTE)'
+        );
+        $stmt->execute([':src' => $source, ':t' => $ticketId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return false;
+        }
+        return (int)$row['total'] >= Otp::MAX_ATTEMPTS
+            || (int)$row['mine'] >= Otp::MAX_ATTEMPTS_PER_SOURCE;
+    }
+
+    /**
+     * Attempts already spent against this ticket, inside the window.
+     *
+     * For the console ONLY. The per-row `attempts` column on a code row is
+     * not the OTP budget -- failOtp() never touches it -- so a page that
+     * prints "attempts used" straight from the row tells an officer that a
+     * burnt ticket used 0 of 5. The real count lives in acm_otp_attempts,
+     * summed across every source, because the budget is per ticket.
+     */
+    public function otpAttemptsUsed(int $ticketId): int
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT COALESCE(SUM(attempts), 0) FROM acm_otp_attempts'
+            . ' WHERE ticket_id = :t'
+            . ' AND updated_at > DATE_SUB(NOW(), INTERVAL ' . (int)Otp::TTL_MIN . ' MINUTE)'
+        );
+        $stmt->execute([':t' => $ticketId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Record a wrong guess, burn the code on the last one, and throw the
+     * generic failure. Commits its accounting before throwing so a guess
+     * is never free — the same commit-before-throw discipline as
+     * failRedemption().
+     */
+    private function failOtp(int $ticketId, ?array $code, string $source): never
+    {
+        $up = $this->pdo->prepare(
+            'INSERT INTO acm_otp_attempts (ticket_id, source, attempts) VALUES (:t, :src, 1)'
+            . ' ON DUPLICATE KEY UPDATE attempts = attempts + 1, updated_at = NOW()'
+        );
+        $up->execute([':t' => $ticketId, ':src' => $source]);
+
+        // Burn the code once the ticket total is spent, so the ticket lands
+        // in a state the office can see rather than a silently stuck one.
+        $spent = $this->pdo->prepare(
+            'SELECT COALESCE(SUM(attempts), 0) FROM acm_otp_attempts'
+            . ' WHERE ticket_id = :t'
+            . ' AND updated_at > DATE_SUB(NOW(), INTERVAL ' . (int)Otp::TTL_MIN . ' MINUTE)'
+        );
+        $spent->execute([':t' => $ticketId]);
+        if ((int)$spent->fetchColumn() >= Otp::MAX_ATTEMPTS && $code !== null
+            && $code['status'] === 'active') {
+            $burn = $this->pdo->prepare(
+                'UPDATE acm_activation_codes SET status = \'revoked\''
+                . ' WHERE id = :id AND status = \'active\''
+            );
+            $burn->execute([':id' => (int)$code['id']]);
+            $this->tickets->recordEvent(
+                $ticketId, null, 'code_burned', '',
+                ['purpose' => 'activation', 'attempts' => Otp::MAX_ATTEMPTS]
+            );
+            $this->tickets->markExpired($ticketId, 'code_burned');
+        }
+        $this->pdo->commit();
+        throw ActivationException::verifyFailed();
+    }
+
+    private function clearOtpAttempts(int $ticketId, string $source): void
+    {
+        $stmt = $this->pdo->prepare(
+            'DELETE FROM acm_otp_attempts WHERE ticket_id = :t AND source = :src'
+        );
+        $stmt->execute([':t' => $ticketId, ':src' => $source]);
+    }
+
+    /**
+     * Drop every source's spent budget for a ticket.
+     *
+     * Used only when the OFFICE reissues an activation code, i.e. when a
+     * fresh code is being handed out from a ticket whose previous code was
+     * burnt or replaced. Without it, a burnt code keeps the ticket locked
+     * for the rest of the window and the reissued code fails as "invalid
+     * or expired" the moment it is read out.
+     */
+    private function clearOtpAttemptsForTicket(int $ticketId): void
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM acm_otp_attempts WHERE ticket_id = :t');
+        $stmt->execute([':t' => $ticketId]);
+    }
+
+    /**
+     * The per-source key: a hash of the address, nothing else.
+     *
+     * No time component, deliberately. The rolling window comes from the
+     * row's `updated_at` (see otpBudgetExhausted), which ages each source
+     * out ten minutes after ITS last attempt. A fixed time bucket would
+     * instead reset every source at once, so a shared school NAT could
+     * collect failures until a boundary and then start over — and it would
+     * need PHP's clock inside a security decision, which this codebase
+     * keeps in SQL.
+     */
+    private function otpSource(?string $ip): string
+    {
+        return substr(hash('sha256', $ip ?? 'unknown'), 0, 64);
+    }
+
+    /**
+     * Resolve the caller's REFERENCE to a ticket.
+     *
+     * The member has to be able to name their own ceremony, and a ticket
+     * number is assigned to the office — the member never sees it. What
+     * they DO have is the request reference they were given when they
+     * submitted (8 Crockford chars, ~40 bits, generated for exactly this
+     * purpose). So both are accepted:
+     *
+     *   - a request reference (`acm_activation_requests.request_ref`),
+     *     which is the normal path for a self-service request;
+     *   - a ticket number (`ACM-YYYYMMDD-NNNN`), for a member who was
+     *     handed one in the office.
+     *
+     * Neither is a secret and neither is usable without the code, so
+     * accepting both does not widen the attack surface: an attacker still
+     * needs the six digits for the same ticket, and the per-ticket budget
+     * (sql/102) applies regardless of how the ticket was named.
+     *
+     * Ten attempts at guessing a reference is pointless — the space is
+     * ~40 bits — but the API-level rate limiter covers it anyway.
+     */
+    private function ticketIdByReference(string $reference): int
+    {
+        $reference = trim($reference);
+        if ($reference === '' || strlen($reference) > 24) {
+            return 0;
+        }
+        // A ticket number, when it looks like one.
+        if (str_starts_with($reference, 'ACM-')) {
+            $stmt = $this->pdo->prepare(
+                'SELECT id FROM acm_activation_tickets WHERE ticket_no = :no LIMIT 1'
+            );
+            $stmt->execute([':no' => $reference]);
+            $id = $stmt->fetchColumn();
+            return $id === false ? 0 : (int)$id;
+        }
+        // Otherwise a request reference, uppercased the way it is served.
+        $stmt = $this->pdo->prepare(
+            'SELECT ticket_id FROM acm_activation_requests'
+            . ' WHERE request_ref = :ref AND ticket_id IS NOT NULL LIMIT 1'
+        );
+        $stmt->execute([':ref' => strtoupper($reference)]);
+        $id = $stmt->fetchColumn();
+        return $id === false ? 0 : (int)$id;
+    }
+
+    // ------------------------------------------------------------
     // establishCredentials (D3.3/D3.4): grant -> account.
     // ------------------------------------------------------------
     public function establishCredentials(
         string $grantToken,
         string $password,
-        string $idempotencyKey
+        string $idempotencyKey,
+        ?string $chosenUsername = null
     ): AccountRef {
         if (!preg_match('/^[A-Za-z0-9_-]{20,128}$/', $grantToken)) {
             throw new ActivationException(
@@ -454,6 +835,58 @@ class ActivationService implements ActivationServiceContract
                 $ticket, $person, password_hash($password, PASSWORD_DEFAULT), 0
             );
             $username = $this->provisioner->usernameForUser($userId);
+
+            // D3: register the login identifiers in the SAME
+            // transaction as provisioning. A collision here (someone
+            // else already answers to this username or member code)
+            // rolls the whole account creation back, so an activation
+            // can never half-succeed and strand a user with an account
+            // they cannot sign in to.
+            //
+            // When the member chose no username, the member code
+            // becomes the identifier: that is the "ID number logs me
+            // in" behaviour they asked for.
+            $directory = new \SSMS\Acm\Requests\AuthenticatorDirectory($this->pdo);
+            if ($chosenUsername !== null && $chosenUsername !== '') {
+                $directory->registerUsername($userId, $chosenUsername);
+                // Keep users.username authoritative for this account so
+                // two sources of truth cannot disagree later.
+                $setName = $this->pdo->prepare(
+                    'UPDATE users SET username = :u WHERE id = :id'
+                );
+                $setName->execute([
+                    ':u'  => substr($chosenUsername, 0, 40),
+                    ':id' => $userId,
+                ]);
+                $username = (string)$chosenUsername;
+            } else {
+                // THE MEMBER CODE IS NOT ON THE TICKET.
+                //
+                // `acm_activation_tickets` has no member_code column -- not in
+                // sql/079, and no migration adds one. $ticket comes from
+                // getForUpdate() = `SELECT * FROM acm_activation_tickets`, so
+                // `(string)$ticket['member_code']` was the empty string, and
+                // AuthenticatorDirectory::register() refuses an empty
+                // identifier with "That identifier cannot be used to sign in."
+                //
+                // The member code lives on the register, reachable through the
+                // ticket's member_id. Reading it from there is also the only
+                // correct source: the register owns the code, and it is the
+                // thing the member types to sign in.
+                $identifier = $this->memberCodeForTicket($ticket);
+                if ($identifier === '') {
+                    // Fail honestly rather than provisioning an account nobody
+                    // can sign in to. This used to be impossible to reach
+                    // because the empty string always threw first, with a
+                    // message that accused the identifier of being taken.
+                    throw new ActivationException(
+                        ActivationException::MEMBER_CODE_MISSING, 409,
+                        'This ticket has no member code to use as a sign-in identifier. '
+                        . 'Ask the office to check the member record.'
+                    );
+                }
+                $directory->registerMemberCode($userId, $identifier);
+            }
             if ($username === null) {
                 throw new RuntimeException('Account was created but could not be reloaded.');
             }
@@ -977,6 +1410,10 @@ class ActivationService implements ActivationServiceContract
             'last' => is_array($lastRow) ? $lastRow : null,
             'velocity_1h' => $this->ticketVelocity($ticketId),
             'velocity_limit' => self::TICKET_VELOCITY_LIMIT,
+            // The real OTP budget, which is not the code row's `attempts`.
+            'otp_used' => $this->otpAttemptsUsed($ticketId),
+            'otp_limit' => Otp::MAX_ATTEMPTS,
+            'otp_source_limit' => Otp::MAX_ATTEMPTS_PER_SOURCE,
         ];
     }
 
@@ -1252,6 +1689,22 @@ class ActivationService implements ActivationServiceContract
             'user_id' => (int)$row['user_id'],
             'operation' => 'staff_enroll',
         ];
+    }
+
+    /**
+     * The register's member_code for this ticket, or '' when there is none.
+     *
+     * `members` owns the code. A ticket carries member_id, not the code,
+     * because the register can correct it and a ticket must not hold a stale
+     * copy. Delegated to AccountProvisioner so the account's username and its
+     * sign-in identifier can never be derived from different sources.
+     *
+     * @param array<string,mixed> $ticket
+     */
+    private function memberCodeForTicket(array $ticket): string
+    {
+        $memberId = isset($ticket['member_id']) ? (int)$ticket['member_id'] : 0;
+        return $memberId > 0 ? trim($this->provisioner->memberCode($memberId)) : '';
     }
 
     private function grantByFingerprint(string $fingerprint): ?array

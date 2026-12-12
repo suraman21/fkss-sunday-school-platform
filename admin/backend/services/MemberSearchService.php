@@ -26,6 +26,13 @@ use TeamTNT\TNTSearch\TNTSearch;
 
 require_once __DIR__ . '/AmharicIdentityNormalizer.php';
 require_once __DIR__ . '/AmharicTransliterator.php';
+// rankedDirectoryPage() takes a MemberDirectoryService and reads its
+// MAX_PAGE_SIZE / DEFAULT_PAGE_SIZE constants. A parameter type hint is
+// still resolved at call time, and this project has no autoloader, so the
+// class must be loaded by whoever reaches that method — api_mezmur.php
+// never did. MemberDirectoryService only requires EducationLabels.php, so
+// this cannot form a cycle.
+require_once __DIR__ . '/MemberDirectoryService.php';
 // NOTE: EthiopicSearchTokenizer is required lazily in available(), after
 // vendor/autoload.php (it extends a vendor class).
 

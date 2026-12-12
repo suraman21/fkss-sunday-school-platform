@@ -101,6 +101,20 @@
         if (window.DangerConfirm && window.DangerConfirm.ask) {
             var o = opts || { tier: 'low', title: body, confirmLabel: 'Continue' };
             if (!o.title) o.title = body;
+            // HIGH/MEDIUM are three-step, and step 2 draws its body from
+            // `consequences` and keeps its button disabled until that is an
+            // array. A caller that passes only prose would strand the user on
+            // "Checking what will be affected…” with no way forward, so fall
+            // back to the sentence we already have.
+            if (o.tier && o.tier !== 'low') {
+                var hasList = Array.isArray(o.consequences) || typeof o.consequences === 'function';
+                if (!hasList) {
+                    o.consequences = [o.summary || body];
+                }
+                if (!Array.isArray(o.fallbackConsequences)) {
+                    o.fallbackConsequences = [o.summary || body];
+                }
+            }
             window.DangerConfirm.ask(o).then(function (r) { if (r && onYes) onYes(r); });
             return;
         }
@@ -833,7 +847,7 @@
     // ══════════════════════════════════════════════════════════
     // LAZY TAB LOADING — data fetches on first tab activation
     // ══════════════════════════════════════════════════════════
-    var tabLoaded = { overview: false, library: false, attendance: false, analytics: false, takers: false };
+    var tabLoaded = { overview: false, library: false, attendance: false, analytics: false, takers: false, roster: false };
 
     function loadTab(name) {
         if (name === 'overview' && !tabLoaded.overview) {
@@ -848,8 +862,11 @@
             renderCatalogManager();
         } else if (name === 'attendance' && !tabLoaded.attendance) {
             tabLoaded.attendance = true;
-            loadSections();
-            loadSubSectionOptions();
+            // Class axis first (sql/109); sections load only for the
+            // legacy-history picker.
+            loadClasses(true);
+            loadLegacySections();
+            loadSubClassOptions();
             loadSubmissions();
         } else if (name === 'analytics' && !tabLoaded.analytics) {
             tabLoaded.analytics = true;
@@ -857,6 +874,26 @@
         } else if (name === 'takers' && !tabLoaded.takers) {
             tabLoaded.takers = true;
             loadTakers();
+        } else if (name === 'roster') {
+            // The section roster is the SHARED component (admin/js/
+            // section_roster.js), not a Mezmur-private engine: the same
+            // sections are managed from the HR and Information
+            // dashboards, over the same rows. mount() is idempotent, so
+            // re-entering the tab reuses the live instance.
+            tabLoaded.roster = true;
+            if (typeof window.FKSSRosterReady === 'function') {
+                window.FKSSRosterReady({
+                    host: '#fkssSectionRosterHost',
+                    dept: 'mezmur',
+                    autoLoad: true
+                });
+            } else if (window.FKSSSectionRoster) {
+                window.FKSSSectionRoster.mount({
+                    host: '#fkssSectionRosterHost',
+                    dept: 'mezmur',
+                    autoLoad: true
+                });
+            }
         }
     }
 
@@ -964,7 +1001,7 @@
                 qb.innerHTML = packets.map(function (p) {
                     return '<tr class="clickable-row" onclick="Mezmur.gotoAttendance()" tabindex="0">' +
                         '<td class="nowrap">' + fmtDate(p.attendance_date) + '</td>' +
-                        '<td class="amharic">' + esc(p.section) + '</td>' +
+                        '<td class="amharic">' + esc(p.display_label || p.section) + '</td>' +
                         '<td>' + p.member_count + '</td>' +
                         '<td>' + statusChip(p.status) + '</td>' +
                         '<td class="nowrap text-dim">' + fmtDate(p.updated_at) + '</td></tr>';
@@ -982,25 +1019,44 @@
     function jumpToDate(date) {
         att.viewDate = date;
         window.switchSection('attendance');
-        ensureViewSections();
+        ensureViewClasses();
         $('mzSessionListView').style.display = 'none';
         $('mzSheetView').style.display = 'block';
         $('mzSheetTitle').textContent = 'Attendance — ' + fmtDate(date);
-        $('mzSheetMeta').textContent = 'Pick a section and press View to inspect the recorded sheet.';
-        $('mzSheetBody').innerHTML = emptyState('fa-eye', 'Read-only view', 'Select a section above to see the recorded marks for this day.');
+        $('mzSheetMeta').textContent = 'Pick a class and press View to inspect the recorded sheet.';
+        $('mzSheetBody').innerHTML = emptyState('fa-eye', 'Read-only view',
+            'Select a class above to see the recorded marks for this day. '
+            + 'Older sheets recorded before classes are in "Section history (legacy)".');
         $('mzSheetSummary').innerHTML = '';
         renderSheetStatus('');
     }
 
-    /** Populate the read-only section selector (cached per tab visit). */
-    function ensureViewSections() {
-        var sel = $('mzViewSection');
-        if (sel && sel.options.length <= 1) loadSections();
+    /**
+     * Populate the read-only pickers on first visit.
+     *
+     * Classes are the axis; sections are kept ONLY as the history picker,
+     * because section-era packets carry no class id and cannot be
+     * re-derived (see the migration header).
+     */
+    function ensureViewClasses() {
+        loadClasses(false);
+        var legacy = $('mzViewLegacySection');
+        if (legacy && legacy.options.length <= 1) loadLegacySections();
     }
 
     function viewSheet() {
-        var section = $('mzViewSection').value;
-        if (!section) { window.toast('Pick a section first.', 'e'); return; }
+        var sel = $('mzViewClass');
+        var raw = sel ? sel.value : '';
+        if (raw === '') { window.toast('Pick a class first.', 'e'); return; }
+        var date = att.viewDate || todayStr();
+        loadClassSheet(date, parseInt(raw, 10) || 0);
+    }
+
+    /** Legacy history: section-era packets, read-only, never re-derived. */
+    function viewLegacySheet() {
+        var sel = $('mzViewLegacySection');
+        var section = sel ? sel.value : '';
+        if (!section) { window.toast('Pick a section to see its history.', 'e'); return; }
         var date = att.viewDate || todayStr();
         loadSheet(date, section);
     }
@@ -2416,15 +2472,82 @@
     // ══════════════════════════════════════════════════════════
     var att = {
         page: 1, totalPages: 1, date: null, section: null, sheet: null,
+        // sql/109: the axis is a class; `section` remains only so the
+        // legacy history view (and the printed header) can show one.
+        classId: null, isUnassigned: false, legacy: false,
         marks: {}, notes: {}, order: [], focusIdx: -1, dirty: false,
         packetStatus: '', reviewNote: ''
     };
 
-    // ── section selector ([Section ▾] like teachers' [Class ▾]) ─
-    function loadSections() {
+    // ══════════════════════════════════════════════════════════
+    //  CLASS SELECTOR (sql/109) — the attendance axis is a CLASS.
+    //
+    //  The server answers "who is on which sheet" (MezmurClassService)
+    //  and includes the virtual Unassigned bucket as class_id=0. This
+    //  module never derives a roster itself: if it did, the picker, the
+    //  sheet and the inbox could disagree about who belongs where.
+    // ══════════════════════════════════════════════════════════
+    var classesState = { loaded: false, year: null, items: [] };
+
+    function classKeyOf(c) {
+        return String(c.is_unassigned ? 0 : (c.class_id != null ? c.class_id : 0));
+    }
+
+    /** Human label for a class row, built from the fields the server
+     *  actually returns (class_name / class_code / section). */
+    function classDisplayName(c) {
+        if (!c) return 'Class';
+        if (c.is_unassigned) return c.class_name || 'Unassigned';
+        var name = c.class_name || 'Class';
+        var bits = [];
+        if (c.class_code) bits.push(c.class_code);
+        if (c.section) bits.push(c.section);
+        return bits.length ? name + ' (' + bits.join(' · ') + ')' : name;
+    }
+
+    function classLabelOf(c) {
+        var n = (c.members != null ? c.members : c.count);
+        return classDisplayName(c) + (n != null ? ' · ' + n : '');
+    }
+
+    function loadClasses(force) {
+        if (classesState.loaded && !force) return Promise.resolve(classesState);
+        return apiGet('action=classes').then(function (d) {
+            if (d.status !== 'success') {
+                // A missing current academic year is a CONFIGURATION fault,
+                // not an empty school. Say so instead of showing zero classes.
+                var msg = d.message || 'Classes could not be resolved.';
+                var sel = $('mzViewClass');
+                if (sel) sel.innerHTML = '<option value="">' + esc(msg) + '</option>';
+                window.toast(msg, 'e');
+                return classesState;
+            }
+            classesState.loaded = true;
+            classesState.year = d.academic_year || null;
+            classesState.items = d.items || [];
+            var sel = $('mzViewClass');
+            if (sel) {
+                var cur = sel.value;
+                sel.innerHTML = '<option value="">Select class…</option>' +
+                    classesState.items.map(function (c) {
+                        return '<option value="' + esc(classKeyOf(c)) + '">' +
+                            esc(classLabelOf(c)) + '</option>';
+                    }).join('');
+                if (cur && classesState.items.some(function (c) { return classKeyOf(c) === cur; })) {
+                    sel.value = cur;
+                }
+            }
+            return classesState;
+        }).catch(function () { return classesState; });
+    }
+
+    // ── LEGACY section selector — history only ────────────────
+    // Still reads action=sections because that is where the section-era
+    // packets live. Nothing here decides who is on today's sheets.
+    function loadLegacySections() {
         apiGet('action=sections').then(function (d) {
             if (d.status !== 'success') return;
-            var sel = $('mzViewSection');
+            var sel = $('mzViewLegacySection');
             if (!sel) return;
             var cur = sel.value;
             sel.innerHTML = '<option value="">Select section…</option>' +
@@ -2440,23 +2563,33 @@
         }).catch(function () { /* retried on tab re-entry */ });
     }
 
-    function loadSubSectionOptions() {
-        var sel = $('mzSubSection');
-        if (!sel) return;
-        apiGet('action=sections').then(function (d) {
-            if (d.status !== 'success' || !d.items) return;
+    /** The review inbox filters by CLASS (sql/109).
+     *
+     *  The list comes from action=classes — the same source the attendance
+     *  picker uses — so the filter can only offer classes that can actually
+     *  have packets. `class_id=0` is the Unassigned bucket.
+     *
+     *  A refusal (no current academic year) is shown as a disabled option
+     *  carrying the server's sentence, not as an empty dropdown: an empty
+     *  filter reads as "there are no classes", which is the opposite of the
+     *  truth in exactly the case that matters. */
+    function loadSubClassOptions() {
+        var sel = $('mzSubClass');
+        if (!sel) return Promise.resolve();
+        return apiGet('action=classes').then(function (d) {
             var cur = sel.value;
-            sel.innerHTML = '<option value="">All sections</option>' +
-                d.items.map(function (s) {
-                    var n = (s.members != null ? s.members : s.count);
-                    var label = s.section;
-                    if (s.section === 'ህጻናት') label = 'ህጻናት (A · 7–13)';
-                    else if (s.section === 'ማዕከላዊያን') label = 'ማዕከላዊያን (B · 14–17)';
-                    else if (s.section === 'ወጣቶች') label = 'ወጣቶች (C · 18+)';
-                    return '<option value="' + esc(s.section) + '">' + esc(label) + (n != null ? ' · ' + n : '') + '</option>';
+            if (d.status !== 'success' || !d.items) {
+                sel.innerHTML = '<option value="">All classes</option>' +
+                    '<option value="" disabled>' + esc(d.message || 'Classes unavailable') + '</option>';
+                return;
+            }
+            sel.innerHTML = '<option value="">All classes</option>' +
+                d.items.map(function (c) {
+                    return '<option value="' + esc(classKeyOf(c)) + '">' +
+                        esc(classLabelOf(c)) + '</option>';
                 }).join('');
             if (cur) sel.value = cur;
-        }).catch(function () { });
+        }).catch(function () { /* filter stays optional */ });
     }
 
     // ── days list ─────────────────────────────────────────────
@@ -2504,7 +2637,68 @@
         }).join('');
     }
 
-    // ── open / load sheet (section-scoped) ────────────────────
+    // ── open / load sheet (CLASS-scoped, sql/109) ─────────────
+    // class_id 0 is the virtual Unassigned bucket. It is a normal sheet
+    // here because those members still need to be seen (and, on mobile,
+    // marked) — they are unassigned, not nonexistent.
+    function loadClassSheet(date, classId) {
+        $('mzSheetBody').innerHTML = skeletonRows(8);
+        $('mzSessionListView').style.display = 'none';
+        $('mzSheetView').style.display = 'block';
+        renderSheetStatus('');
+        var label = classId === 0 ? 'Unassigned' : 'Class';
+        classesState.items.forEach(function (c) {
+            if (classKeyOf(c) === String(classId)) label = classDisplayName(c);
+        });
+        apiGet('action=class_sheet&date=' + encodeURIComponent(date) + '&class_id=' + encodeURIComponent(classId))
+            .then(function (d) {
+                if (d.status !== 'success' || !d.members) {
+                    window.toast(d.message || 'Unable to load the sheet.', 'e');
+                    closeSheet(true);
+                    return;
+                }
+                att.sheet = d;
+                att.date = date;
+                att.classId = classId;
+                att.section = d.class_name || label;
+                att.isUnassigned = !!d.is_unassigned || classId === 0;
+                att.legacy = false;
+                att.marks = {};
+                att.notes = {};
+                att.order = [];
+                att.focusIdx = -1;
+                att.dirty = false;
+                att.packetStatus = d.submission_status || '';
+                att.reviewNote = d.review_notes || '';
+                (d.members || []).forEach(function (m) {
+                    att.marks[m.id] = m.mark || '';
+                    att.notes[m.id] = m.notes || '';
+                    att.order.push(m.id);
+                });
+                var heading = d.is_unassigned
+                    ? (d.class_name || 'Unassigned')
+                    : classDisplayName({ class_name: d.class_name, class_code: d.class_code, section: d.section });
+                $('mzSheetTitle').textContent = 'Attendance — ' + heading;
+                $('mzSheetMeta').textContent = fmtDate(date) + ' • ' + att.order.length + ' members' +
+                    (d.academic_year ? ' • ' + d.academic_year : '');
+                var pm = $('mzPrintMeta');
+                if (pm) pm.textContent = heading + ' • ' + fmtDate(date) + ' • ' + att.order.length + ' members';
+                renderSheet();
+                renderSheetStatus(att.packetStatus);
+                updateSheetSummary();
+            })
+            .catch(function (err) {
+                window.toast(((err && err.message) || 'Connection error.') + staleHint(err), 'e');
+                closeSheet(true);
+            });
+    }
+
+    // ── open / load sheet (section-scoped, LEGACY history) ─────
+    // Read-path only. class_enrollments holds current state, so a
+    // section-era packet cannot be re-mapped onto today's classes without
+    // inventing figures. The old marks stay exactly as recorded and are
+    // shown here, labelled as history.
+
     // (attendance taking was removed from the department dashboard;
     //  takers record sheets in the mobile app. openDay kept as a thin
     //  alias for viewSheet so old bookmarks/quotes never fatal.)
@@ -2520,6 +2714,9 @@
             att.sheet = d;
             att.date = date;
             att.section = section;
+            att.classId = null;
+            att.isUnassigned = false;
+            att.legacy = true;
             att.marks = {};
             att.notes = {};
             att.order = [];
@@ -2532,8 +2729,8 @@
                 att.notes[m.id] = m.notes || '';
                 att.order.push(m.id);
             });
-            $('mzSheetTitle').textContent = 'Attendance — ' + section;
-            $('mzSheetMeta').textContent = fmtDate(date) + ' • ' + att.order.length + ' members';
+            $('mzSheetTitle').textContent = 'Section history — ' + section;
+            $('mzSheetMeta').textContent = fmtDate(date) + ' • ' + att.order.length + ' members • legacy section packet (as recorded)';
             var pm = $('mzPrintMeta');
             if (pm) pm.textContent = section + ' • ' + fmtDate(date) + ' • ' + att.order.length + ' members';
             renderSheet();
@@ -2557,6 +2754,8 @@
         } else if (status === 'revision_needed') {
             html = '<div class="mz-banner warn"><i class="fa-solid fa-rotate-left"></i><span><b>Returned for correction.</b> ' +
                 (att.reviewNote ? esc(att.reviewNote) : 'Fix the sheet and submit it again.') + '</span></div>';
+        } else if (status === 'incomplete') {
+            html = '<div class="mz-banner info"><i class="fa-solid fa-file-pen"></i><span><b>In progress</b> — the sheet has not been submitted by the class taker yet.</span></div>';
         } else if (status === 'draft') {
             html = '<div class="mz-banner info"><i class="fa-solid fa-file-pen"></i><span><b>Draft</b> — saved locally and visible to the department. Submit when the sheet is final.</span></div>';
         }
@@ -2570,7 +2769,11 @@
         var members = att.sheet.members || [];
         var html = '';
         if (!members.length) {
-            html = emptyState('fa-users', 'No active members in this section', 'Assign members to this section to start recording attendance.');
+            html = att.isUnassigned
+                ? emptyState('fa-circle-check', 'Nobody is unassigned',
+                    'Every active member is enrolled in a class this academic year.')
+                : emptyState('fa-users', 'No active members in this class',
+                    'Enrol members in this class (Education → Classes) to start recording attendance.');
         } else {
             html = '<div class="group"><div class="group-body">';
             members.forEach(function (m) { html += memberRow(m); });
@@ -2677,9 +2880,21 @@
                 if (p.status === 'submitted') {
                     actions += ' <button class="btn-primary btn-sm" title="Approve now" onclick="Mezmur.quickDecision(' + p.id + ',\'approved\')"><i class="fa-solid fa-check"></i></button>';
                 }
+                // The class a packet was taken for. `display_label` is decided
+                // server-side so the console cannot disagree with any other
+                // reader; a legacy packet keeps its section name and is marked
+                // as recorded rather than re-mapped onto today's classes.
+                var classCell = p.display_label
+                    ? (p.is_legacy_section
+                        ? '<span class="chip chip-dim" title="Taken before class-based attendance — shown as recorded">'
+                          + esc(p.display_label) + '</span>'
+                        : (p.is_unassigned
+                            ? '<span class="chip chip-warn">' + esc(p.display_label) + '</span>'
+                            : esc(p.display_label)))
+                    : sectionBadge(p.section);
                 return '<tr>' +
                     '<td class="nowrap">' + fmtDate(p.attendance_date) + '</td>' +
-                    '<td>' + sectionBadge(p.section) + '</td>' +
+                    '<td>' + classCell + '</td>' +
                     '<td>' + esc(p.taker_name || '—') + '</td>' +
                     '<td>' + p.member_count + '</td>' +
                     '<td style="font-weight:600;font-size:.78rem">' + result + '</td>' +
@@ -2708,9 +2923,16 @@
         if (!append) tb.innerHTML = skeletonRows(5);
         var status = $('mzSubTabStatus').value || 'draft';
         var q = 'action=submissions_list&page=' + page + '&per_page=' + perPage + '&status=' + encodeURIComponent(status);
+        // One filter, two shapes of packet. A class selection narrows to that
+        // class (0 = the Unassigned bucket); a section selection narrows to
+        // pre-sql/109 packets filed that way. #mzSubSection no longer exists in
+        // the markup, so this reads it defensively — a missing element must
+        // not silently drop the filter and show everything.
+        var cls = $('mzSubClass') ? $('mzSubClass').value : '';
         var sec = $('mzSubSection') ? $('mzSubSection').value : '';
         var from = $('mzSubFrom') ? $('mzSubFrom').value : '';
         var to = $('mzSubTo') ? $('mzSubTo').value : '';
+        if (cls) q += '&class_id=' + encodeURIComponent(cls);
         if (sec) q += '&section=' + encodeURIComponent(sec);
         if (from) q += '&from=' + encodeURIComponent(from);
         if (to) q += '&to=' + encodeURIComponent(to);
@@ -2848,9 +3070,11 @@
 
     function exportSubmissions() {
         if (!_allPackets.length) { window.toast('Nothing to export on this tab.', 'e'); return; }
-        var head = ['Date', 'Section', 'Taker', 'Members', 'Present', 'Late', 'Absent', 'Excused', 'Status', 'Updated'];
+        // 'Class or section': both shapes appear in one export, and the server's
+        // display_label already distinguishes them.
+        var head = ['Date', 'Class', 'Taker', 'Members', 'Present', 'Late', 'Absent', 'Excused', 'Status', 'Updated'];
         var rows = _allPackets.map(function (p) {
-            return [p.attendance_date ? fmtDate(p.attendance_date, 'medium') : '', p.section || '', p.taker_name || '', p.member_count || 0,
+            return [p.attendance_date ? fmtDate(p.attendance_date, 'medium') : '', p.display_label || p.section || '', p.taker_name || '', p.member_count || 0,
                 p.present_count || 0, p.late_count || 0, p.absent_count || 0, p.excused_count || 0,
                 p.status_label || p.status || '', fmtDateTime(p.updated_at)];
         });
@@ -2898,23 +3122,6 @@
         });
     }
 
-    function loadSubSectionOptions() {
-        var sel = $('mzSubSection');
-        if (!sel || sel.dataset.loaded) return;
-        apiGet('action=sections').then(function (d) {
-            var items = (d && d.items) || [];
-            items.forEach(function (x) {
-                var name = x.section || x.name;
-                if (!name) return;
-                var opt = document.createElement('option');
-                opt.value = name;
-                opt.textContent = name + (x.members != null ? ' (' + x.members + ')' : '');
-                sel.appendChild(opt);
-            });
-            sel.dataset.loaded = '1';
-        }).catch(function () { /* filter stays optional */ });
-    }
-
     // Phase 3: per-packet history list (EC timestamps come from the server).
     function packetHistoryHtml(events) {
         events = events || [];
@@ -2937,7 +3144,7 @@
             $('mzRvId').value = p.id;
             $('mzRvMeta').innerHTML =
                 '<span class="badge badge-info">' + fmtDate(p.attendance_date) + '</span>' +
-                '<span class="badge badge-active amharic">' + esc(p.section) + '</span>' +
+                '<span class="badge badge-active amharic">' + esc(p.display_label || p.section) + '</span>' +
                 '<span class="text-dim">by ' + esc(p.taker_name || '—') + '</span>' +
                 statusChip(p.status) +
                 // Phase 3: an approved packet can be reopened / rejected with a
@@ -2994,7 +3201,7 @@
         apiGet('action=submission_detail&id=' + encodeURIComponent(id)).then(function (d) {
             if (d.status !== 'success' || !d.item) { window.toast(d.message || 'Unable to load the packet.', 'e'); return; }
             var p = d.item;
-            $('mzPacketTitle').innerHTML = '<i class="fa-solid fa-list-check"></i> ' + esc(p.section) + ' — ' + fmtDate(p.attendance_date);
+            $('mzPacketTitle').innerHTML = '<i class="fa-solid fa-list-check"></i> ' + esc(p.display_label || p.section) + ' — ' + fmtDate(p.attendance_date);
             $('mzPacketMeta').innerHTML =
                 statusChip(p.status) +
                 '<span class="text-dim">by ' + esc(p.taker_name || '—') + '</span>' +
@@ -3265,7 +3472,7 @@
     function createTaker() {
         var name = $('mzTkName').value.trim(), user = $('mzTkUser').value.trim(), pass = $('mzTkPass').value;
         if (!name || !user || !pass) { showError($('mzTkError'), 'All fields are required.'); return; }
-        if (pass.length < 12) { showError($('mzTkError'), 'Password must be at least 12 characters.'); return; }
+        if (pass.length < 6) { showError($('mzTkError'), 'Password must be at least 6 characters.'); return; }
         var btn = $('mzTkSaveBtn');
         btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Creating…';
         // Governed department-taker endpoint: the server re-checks
@@ -3628,7 +3835,24 @@
     });
 
     // Public API (inline onclick handlers in the shell)
+    // ══════════════════════════════════════════════════════════
+    // SECTION ROSTER — now a SHARED component
+    // ══════════════════════════════════════════════════════════
+    // The roster used to live here as a Mezmur-private engine. The
+    // sections it manages are the Sunday school's global age buckets
+    // (ህጻናት / ማዕከላዊያን / ወጣቶች), and the HR and Information dashboards
+    // must manage the same members, so the feature moved to
+    // admin/js/section_roster.js (FKSSSectionRoster) behind
+    // admin/api_section_roster.php — one roster, three dashboards,
+    // one implementation. This file no longer owns it: leaving a
+    // second copy here is exactly the drift the shared component
+    // exists to prevent. The tab mounts it via FKSSRosterReady()
+    // in loadTab().
+
     window.Mezmur = {
+        // The section roster is no longer exposed here: it is the shared
+        // FKSSSectionRoster component (admin/js/section_roster.js), used
+        // by the Mezmur, HR and Information dashboards alike.
         // overview
         loadOverview: loadOverview,
         migrateSchema: migrateSchema, reloadTakers: loadTakers, libReload: loadList,
@@ -3668,6 +3892,9 @@
         loadDays: function () { loadDays(1); },
         sessPage: function (p) { loadDays(p); },
         openDay: openDay, viewSheet: viewSheet, quickReview: quickReview,
+        // sql/109: class sheets are the axis; sections are history only.
+        viewLegacySheet: viewLegacySheet,
+        reloadClasses: function () { return loadClasses(true); },
         closeSheet: function () { closeSheet(false); },
         // review inbox
         loadSubmissions: function () { loadSubmissions(); }, subPage: subPage, subMore: subMore, subPerPage: subPerPage,

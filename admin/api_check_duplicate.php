@@ -10,6 +10,7 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, private');
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/backend/services/MemberDuplicateService.php';
+require_once __DIR__ . '/backend/services/MemberPhotoMediaService.php';
 
 function duplicateJson(array $payload, int $status = 200): void
 {
@@ -77,7 +78,22 @@ try {
 foreach ($matches as &$match) {
     if (!empty($match['student_photo_path'])) {
         $path = ltrim((string)$match['student_photo_path'], '/');
-        if (!preg_match('#^https?://#i', $path) && str_starts_with($path, 'uploads/')) {
+        // Original (never a ladder step) for the card's onerror retry —
+        // the @160 copy may not exist yet on a fresh deployment.
+        if (preg_match('#^https?://#i', $path)) {
+            $match['photo_original'] = $path;
+        } else {
+            $origR2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+            $match['photo_original'] = $origR2 !== ''
+                ? $origR2
+                : (str_starts_with($path, 'uploads/') ? '/admin/' . $path : '/' . $path);
+        }
+        // Telegram-style: the small duplicate-warning card renders the
+        // @160 ladder step instead of the original photo (zero JS change).
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrlSized($path, 160);
+        if ($r2 !== '') {
+            $match['student_photo_path'] = $r2;
+        } elseif (!preg_match('#^https?://#i', $path) && str_starts_with($path, 'uploads/')) {
             $match['student_photo_path'] = '/admin/' . $path;
         }
     }

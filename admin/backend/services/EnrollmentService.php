@@ -11,6 +11,7 @@ namespace App\Services;
 require_once __DIR__ . '/MemberCategory.php';
 require_once __DIR__ . '/IdentityCodeService.php';
 require_once __DIR__ . '/DepartmentStatusService.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 
 class EnrollmentService
 {
@@ -862,10 +863,30 @@ class EnrollmentService
         while ($row = $r->fetch_assoc()) {
             $row['member_id'] = (int)$row['member_id'];
             $row['id'] = (int)$row['member_id'];
+            // Telegram-style avatars: public photo URL for list rows.
+            $row['photo_url'] = self::photoUrlFor($row['student_photo_path'] ?? null);
             $rows[] = $row;
         }
         $stmt->close();
         return $rows;
+    }
+
+    /** Stored student photo path → public/local render URL ('' = none). */
+    private static function photoUrlFor(?string $path): string
+    {
+        $path = trim((string)$path);
+        if ($path === '' || strpos($path, 'private://') === 0) {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $path)) {
+            return $path;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        if ($r2 !== '') {
+            return $r2;
+        }
+        $p = ltrim($path, '/');
+        return strpos($p, 'uploads/') === 0 ? '/admin/' . $p : '/' . $p;
     }
 
     /**

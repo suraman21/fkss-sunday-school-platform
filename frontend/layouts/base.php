@@ -157,8 +157,8 @@ $_isImpersonating = !empty($_SESSION['original_admin_role']);
             'memberPrefix' => defined('MEMBER_CODE_PREFIX') ? MEMBER_CODE_PREFIX : 'WB',
             'adminTitle' => defined('ADMIN_PANEL_TITLE') ? ADMIN_PANEL_TITLE : '',
             'icon' => defined('ADMIN_LOGO_ICON') ? ADMIN_LOGO_ICON : '⛪',
-            'logo' => $_themeBase . '/assets/logos/school_logo.png',
-            'seal' => $_themeBase . '/assets/seals/school_seal.png',
+            'logo' => function_exists('ssms_school_logo_url') ? ssms_school_logo_url() : ($_themeBase . '/assets/logos/school_logo.png'),
+            'seal' => function_exists('ssms_school_seal_url') ? ssms_school_seal_url() : ($_themeBase . '/assets/seals/school_seal.png'),
             'features' => [
                 'ai' => feature_enabled('ai'), 'finance' => feature_enabled('finance'),
                 'mezmur' => feature_enabled('mezmur'), 'material' => feature_enabled('material'),
@@ -203,6 +203,7 @@ $_isImpersonating = !empty($_SESSION['original_admin_role']);
     <!-- Core JS — shared utilities for ALL dashboards -->
     <script src="/frontend/js/core.js?v=<?= filemtime(ROOT_PATH . '/frontend/js/core.js') ?>"></script>
     <script src="/admin/js/danger_confirm.js?v=<?= filemtime(ROOT_PATH . '/admin/js/danger_confirm.js') ?>"></script>
+    <script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
     
     <?php
     if (!empty($pageScripts) && is_array($pageScripts)) {

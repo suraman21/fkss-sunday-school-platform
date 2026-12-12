@@ -10,9 +10,10 @@
  *
  * This service knows the exact column contract every mezmur query
  * relies on — through migration 040 inclusive (audio media + synced
- * lyrics + hymn art). report() lists the drift; apply() closes it with
- * guarded, idempotent ALTER/CREATE statements (safe to run any number
- * of times). Exposed via action=schema (GET, report) and action=migrate
+ * lyrics + hymn art) and sql/109's class-attendance columns, generated
+ * keys and one-active-class-per-year repair. report() lists the drift;
+ * apply() closes it with guarded, idempotent ALTER/CREATE statements
+ * (safe to run any number of times). Exposed via action=schema (GET, report) and action=migrate
  * (POST + CSRF, apply) in admin/api_mezmur.php, and via ?diag=2.
  */
 
@@ -105,6 +106,20 @@ final class MezmurSchemaReconciler
             'reviewed_by'     => "INT UNSIGNED DEFAULT NULL",
             'reviewed_at'     => "DATETIME DEFAULT NULL",
             'review_notes'    => "VARCHAR(500) DEFAULT NULL",
+            // sql/109 — the class axis. Order matters: the generated
+            // columns are defined after the columns they read, exactly
+            // like the migration (report()/apply() iterate in order).
+            'class_id'         => "INT UNSIGNED DEFAULT NULL COMMENT '0/NULL = Unassigned bucket; else classes.id' AFTER `section`",
+            'is_unassigned'    => "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = the Unassigned bucket (no active class enrolment)' AFTER `class_id`",
+            'academic_year_id' => "INT UNSIGNED DEFAULT NULL COMMENT 'academic_years.id at submission time' AFTER `is_unassigned`",
+            'class_key_lock'   => "TINYINT GENERATED ALWAYS AS (IF(`class_id` IS NULL AND `is_unassigned` = 0, NULL, 1)) VIRTUAL COMMENT '1 = class-keyed packet; NULL = legacy section packet'",
+            'packet_key_val'   => "INT UNSIGNED GENERATED ALWAYS AS (IFNULL(`class_id`, 0)) STORED COMMENT 'class_key_lock + this identify a packet; non-NULL so the unique key binds the Unassigned bucket too'",
+        ],
+
+        'class_enrollments' => [
+            // sql/109 part 1: carries uq_one_active_class_per_year's
+            // partiality (MySQL has no partial indexes).
+            'active_lock' => "TINYINT GENERATED ALWAYS AS (IF(`status` = 'active', 1, NULL)) VIRTUAL COMMENT '1 while active, NULL otherwise'",
         ],
     ];
 
@@ -117,7 +132,17 @@ final class MezmurSchemaReconciler
      * and backfilled by apply()). Existing FT indexes are left in place
      * (harmless) but nothing reads them anymore.
      */
-    public const INDEXES = [];
+    public const INDEXES = [
+        // sql/109 — class-packet uniqueness + inbox lookup + the
+        // one-active-class-per-year enrolment key.
+        'mezmur_submissions' => [
+            'uq_mezmur_packet_class'          => ['attendance_date', 'is_unassigned', 'packet_key_val', 'class_key_lock'],
+            'idx_mezmur_packet_class_date'    => ['academic_year_id', 'class_id', 'attendance_date'],
+        ],
+        'class_enrollments' => [
+            'uq_one_active_class_per_year'    => ['member_id', 'academic_year_id', 'active_lock'],
+        ],
+    ];
 
     /** Minimal CREATE for tables that do not exist at all. */
     private const CREATE = [
@@ -339,6 +364,120 @@ final class MezmurSchemaReconciler
                     $failed['index:uq_mezmur_hymns_title'] = (string)$conn->error;
                 } else {
                     $applied[] = 'added unique index uq_mezmur_hymns_title (title)';
+                }
+            }
+        } catch (\Throwable $e) {
+            // table absent -> nothing to do
+        }
+        // sql/109 part 1: one active class per member per year. The
+        // owner-approved duplicate repair (keep the newest active
+        // enrolment — byte-same semantics as sql/109 part 1b, nothing
+        // deleted) runs BEFORE the key, so this button closes the whole
+        // drift on a production database that still holds duplicates.
+        try {
+            $r = $conn->query("SHOW INDEX FROM class_enrollments WHERE Key_name = 'uq_one_active_class_per_year'");
+            $has = $r ? (bool)$r->fetch_assoc() : false;
+            if ($r) { $r->close(); }
+            if (!$has) {
+                $countDupes = static function (\mysqli $c): int {
+                    $q = $c->query(
+                        "SELECT COUNT(*) AS c FROM (
+                            SELECT member_id FROM class_enrollments
+                             WHERE status = 'active'
+                             GROUP BY member_id, academic_year_id
+                            HAVING COUNT(*) > 1
+                         ) d"
+                    );
+                    $n = $q ? (int)($q->fetch_assoc()['c'] ?? 0) : 0;
+                    if ($q) { $q->close(); }
+                    return $n;
+                };
+                if ($countDupes($conn) > 0) {
+                    // MySQL cannot UPDATE a table it reads through a
+                    // subquery in the same statement (error 1093), so the
+                    // surviving row is materialised first — same shape as
+                    // sql/109.
+                    $conn->query("DROP TEMPORARY TABLE IF EXISTS `tmp_mz109_keep`");
+                    $ok = $conn->query(
+                        "CREATE TEMPORARY TABLE `tmp_mz109_keep` (
+                            `member_id` INT UNSIGNED NOT NULL,
+                            `academic_year_id` INT UNSIGNED NOT NULL,
+                            `keep_id` INT UNSIGNED NOT NULL,
+                            PRIMARY KEY (`member_id`, `academic_year_id`)
+                        ) ENGINE=InnoDB"
+                    ) !== false
+                        && $conn->query(
+                            "INSERT INTO `tmp_mz109_keep` (`member_id`, `academic_year_id`, `keep_id`)
+                             SELECT `member_id`, `academic_year_id`, MAX(`id`)
+                               FROM `class_enrollments`
+                              WHERE `status` = 'active'
+                              GROUP BY `member_id`, `academic_year_id`"
+                        ) !== false;
+                    if ($ok) {
+                        $conn->query(
+                            "UPDATE `class_enrollments` ce
+                               JOIN `tmp_mz109_keep` k
+                                 ON k.`member_id` = ce.`member_id`
+                                AND k.`academic_year_id` = ce.`academic_year_id`
+                                AND k.`keep_id` <> ce.`id`
+                              SET ce.`status` = 'transferred',
+                                  ce.`notes` = CONCAT(IFNULL(ce.`notes`, ''), ' [Auto-repaired 109: duplicate active enrolment in the same academic year; kept the newest]')
+                              WHERE ce.`status` = 'active'"
+                        );
+                        $applied[] = 'repaired duplicate active class enrolments (sql/109 part 1b)';
+                    }
+                    $conn->query("DROP TEMPORARY TABLE IF EXISTS `tmp_mz109_keep`");
+                }
+                if ($countDupes($conn) === 0) {
+                    if ($conn->query(
+                        "ALTER TABLE class_enrollments
+                           ADD UNIQUE KEY `uq_one_active_class_per_year`
+                               (`member_id`, `academic_year_id`, `active_lock`)"
+                    ) === false) {
+                        $failed['index:uq_one_active_class_per_year'] = (string)$conn->error;
+                    } else {
+                        $applied[] = 'added unique index uq_one_active_class_per_year';
+                    }
+                } else {
+                    $failed['index:uq_one_active_class_per_year'] =
+                        'duplicate active enrolments survived the repair — run sql/109 part 1a and fix by hand';
+                }
+            }
+        } catch (\Throwable $e) {
+            // class_enrollments absent (013 not applied) -> nothing to do
+        }
+        // sql/109 part 2: class-packet uniqueness + inbox lookup.
+        try {
+            $r = $conn->query("SHOW INDEX FROM mezmur_submissions WHERE Key_name = 'uq_mezmur_packet_class'");
+            $has = $r ? (bool)$r->fetch_assoc() : false;
+            if ($r) { $r->close(); }
+            if (!$has) {
+                if ($conn->query(
+                    "ALTER TABLE mezmur_submissions
+                       ADD UNIQUE KEY `uq_mezmur_packet_class`
+                           (`attendance_date`, `is_unassigned`, `packet_key_val`, `class_key_lock`)"
+                ) === false) {
+                    $failed['index:uq_mezmur_packet_class'] = (string)$conn->error;
+                } else {
+                    $applied[] = 'added unique index uq_mezmur_packet_class';
+                }
+            }
+        } catch (\Throwable $e) {
+            // table absent -> nothing to do
+        }
+        try {
+            $r = $conn->query("SHOW INDEX FROM mezmur_submissions WHERE Key_name = 'idx_mezmur_packet_class_date'");
+            $has = $r ? (bool)$r->fetch_assoc() : false;
+            if ($r) { $r->close(); }
+            if (!$has) {
+                if ($conn->query(
+                    "ALTER TABLE mezmur_submissions
+                       ADD KEY `idx_mezmur_packet_class_date`
+                           (`academic_year_id`, `class_id`, `attendance_date`)"
+                ) === false) {
+                    $failed['index:idx_mezmur_packet_class_date'] = (string)$conn->error;
+                } else {
+                    $applied[] = 'added index idx_mezmur_packet_class_date';
                 }
             }
         } catch (\Throwable $e) {

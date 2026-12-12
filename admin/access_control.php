@@ -185,6 +185,16 @@ if (!defined('ACCESS_CONTROL_LOADED')) {
             'info-dept.php'     => ['super_admin', 'school_admin', 'info_dept'],
             'hr-dept.php'       => ['super_admin', 'school_admin', 'hr_dept'],
 
+            // ---- Section roster ----
+            // ONE endpoint shared by the Mezmur, HR and Information dashboards.
+            // The sections are the global age buckets (MemberCategory), so a move
+            // made in one department is visible in the others immediately.
+            // READ: any department that can see the board.
+            // WRITE (section_assign / section_unassign): restricted inside the API
+            // to SectionRosterService::canMove() — super_admin, school_admin, and the
+            // department's own role.
+            'api_section_roster.php' => ['super_admin', 'school_admin', 'mezmur_dept', 'hr_dept', 'info_dept'],
+
             // ---- Material department ----
             'api_material.php'      => ['super_admin', 'school_admin', 'material_dept'],
             'material.php'          => ['super_admin', 'school_admin', 'material_dept'],

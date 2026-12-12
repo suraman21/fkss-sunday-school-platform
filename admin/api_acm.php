@@ -8,7 +8,6 @@
  *   GET  ?action=ticket&id=                          → full ticket detail
  *   GET  ?action=person_search&q=                    → person lookup
  *   GET  ?action=person&id=                          → person + accounts + tickets
- *   POST action=person_create                        → create person (office)
  *   POST action=person_update                        → edit person (office)
  *   POST action=ticket_create                       → submit ticket (office)
  *   POST action=claim | release | note               → queue ops
@@ -52,6 +51,8 @@ use SSMS\Acm\Device\DeviceCrypto;
 use SSMS\Acm\Device\DeviceService;
 use SSMS\Acm\Enrollment\StaffEnrollmentRequestService;
 use SSMS\Acm\Identity\AcmPersonService;
+use SSMS\Acm\Requests\AcmActivationRequestService;
+use SSMS\Acm\Requests\AcmRequestDecisionService;
 use SSMS\Acm\Office\AcmOfficeService;
 use SSMS\Acm\OfficeNetwork\OfficeNetworkSignal;
 use SSMS\Acm\Policy\AcmPolicy;
@@ -215,20 +216,56 @@ try {
             break;
         }
 
-        case 'person_create': {
+        // person_create is DELIBERATELY ABSENT.
+        //
+        // Registration's source of truth is HR, and HR only. This arm asked an
+        // officer to retype a human the register already held, which made a
+        // manual re-entry step the precondition for the whole self-service
+        // product -- a member with no acm_persons row could not activate at
+        // all. ACM's job is the ACCOUNT (activation, reset, suspension), the
+        // way edu_dept owns a student's classes without registering the
+        // student.
+        //
+        // The person row is now projected from the register on demand
+        // (AcmPersonService::ensureForMember). Removed rather than
+        // role-gated: a capability that no longer exists cannot be restored by
+        // granting a role, and this file's remaining person arms read and
+        // annotate an existing person instead of inventing one.
+        // See docs/design/acm-department-boundaries.md.
+
+        // person_resolve: find-or-project the person for a register row.
+        //
+        // This is what replaced person_create on the console. It takes a
+        // members.id (or guardians.id) that HR already owns, and returns the
+        // ACM person row for it -- creating it from the register if this is
+        // the first time ACM has needed that human. Idempotent, so clicking
+        // twice is harmless, and it never accepts typed identity data.
+        case 'person_resolve': {
             if ($method !== 'POST') {
                 acm_err('Method not allowed.', 405);
             }
-            if (!AcmPolicy::can($role, AcmPolicy::RES_PERSON, 'create')) {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_PERSON, 'view')) {
                 acm_err('Access denied.', 403);
             }
-            $created = $persons->create($_POST, $actorId);
-            acm_audit($pdo, 'acm.person.created', [
-                'person_id' => $created['id'],
-                'has_member_link' => !empty($_POST['member_id']) ? 1 : 0,
-                'has_guardian_link' => !empty($_POST['guardian_id']) ? 1 : 0,
-            ], 'acm_person', (int)$created['id']);
-            acm_ok(['person' => $persons->find((int)$created['id'])]);
+            $linkMember = (int)($_POST['member_id'] ?? 0);
+            $linkGuardian = (int)($_POST['guardian_id'] ?? 0);
+            if ($linkMember <= 0 && $linkGuardian <= 0) {
+                acm_err('A member or guardian reference is required.', 422);
+            }
+            try {
+                $personId = $linkMember > 0
+                    ? $persons->ensureForMember($linkMember, $actorId)
+                    : $persons->ensureForGuardian($linkGuardian, $actorId);
+            } catch (InvalidArgumentException $e) {
+                acm_err($e->getMessage(), 422);
+            } catch (Throwable $e) {
+                reportInternalError('ACM person projection failed', $e);
+                acm_err('The person could not be prepared from the register.', 503);
+            }
+            if ($personId === null) {
+                acm_err('That register record could not be found.', 404);
+            }
+            acm_ok(['person' => $persons->find($personId)]);
             break;
         }
 
@@ -467,10 +504,10 @@ try {
             $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_substr($q, 0, 60)) . '%';
             $stmt = $pdo->prepare(
                 'SELECT id, username, full_name, role FROM users'
-                . " WHERE is_active = 1 AND (username LIKE :q ESCAPE '\\'"
-                . " OR full_name LIKE :q ESCAPE '\\') ORDER BY username ASC LIMIT 20"
+                . " WHERE is_active = 1 AND (username LIKE :q1 ESCAPE '\\\\'"
+                . " OR full_name LIKE :q2 ESCAPE '\\\\') ORDER BY username ASC LIMIT 20"
             );
-            $stmt->execute([':q' => $like]);
+            $stmt->execute([':q1' => $like, ':q2' => $like]);
             acm_ok(['users' => $stmt->fetchAll(PDO::FETCH_ASSOC)]);
             break;
         }
@@ -539,15 +576,26 @@ try {
             // secret (pin-enforced, test_no_token_or_password_keys).
             acm_audit($pdo, 'acm.code.issued', [
                 'ticket_no' => (string)($ticket['ticket_no'] ?? ''),
-                'selector' => $issued->selector,
+                // Activation has no public selector any more; recording an
+                // empty string would look like a bug in the audit trail.
+                'selector' => $issued->purpose === CodePurpose::Activation ? 'otp' : $issued->selector,
                 'purpose' => $issued->purpose->value,
                 'expires_at' => $issued->expiresAt,
             ], 'acm_ticket', (int)($ticket['id'] ?? 0));
             // Plaintext travels ONLY in this response: the page shows
             // it once, then masks it (D3.2). Never logged, never stored.
+            //
+            // An ACTIVATION purpose is a six-digit OTP (S12): the officer
+            // reads it out grouped as "123 456". The selector is empty for
+            // an OTP row by construction, so it is reported as null rather
+            // than as an empty string the page would render as a blank.
+            $isOtp = $issued->purpose === CodePurpose::Activation;
             acm_ok(['code' => [
-                'display' => $issued->display(CodeAlphabet::prefixFor($issued->purpose)),
-                'selector' => $issued->selector,
+                'display' => $isOtp
+                    ? \SSMS\Acm\Activation\Otp::display($issued->secret)
+                    : $issued->display(CodeAlphabet::prefixFor($issued->purpose)),
+                'selector' => $isOtp ? null : $issued->selector,
+                'kind' => $isOtp ? 'otp' : 'pair',
                 'expires_at' => $issued->expiresAt,
             ], 'ticket' => $ticket]);
             break;
@@ -827,6 +875,208 @@ try {
                 'user_id' => (int)$row['user_id'],
             ], 'acm_staff_enrollment_request', (int)$row['id']);
             acm_ok(['request' => $row]);
+            break;
+        }
+
+        // ── S11: self-service activation requests ──────────────
+        case 'request_queue': {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_REQUEST, 'view')) {
+                acm_err('Access denied.', 403);
+            }
+            $requestService = new AcmActivationRequestService($pdo);
+            $status = in_array((string)($_GET['status'] ?? ''), ['pending_review','approved','rejected','expired','canceled'], true)
+                ? (string)$_GET['status'] : 'pending_review';
+            // `q` mirrors the console page: reference, ID number given,
+            // name, or the last four digits of the phone.
+            $q = trim((string)($_GET['q'] ?? ''));
+            if (mb_strlen($q) > 120) {
+                $q = mb_substr($q, 0, 120);
+            }
+            acm_ok([
+                'requests' => $requestService->queue(
+                    $actorId,
+                    $status,
+                    max(1, min((int)($_GET['limit'] ?? 25), 100)),
+                    max(0, (int)($_GET['offset'] ?? 0)),
+                    $q
+                ),
+                'status' => $status,
+            ]);
+            break;
+        }
+
+        case 'request': {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_REQUEST, 'view')) {
+                acm_err('Access denied.', 403);
+            }
+            $requestService = new AcmActivationRequestService($pdo);
+            $row = $requestService->get((int)($_GET['id'] ?? 0));
+            if ($row === null) {
+                acm_err('Request not found.', 404);
+            }
+            // The timeline, read directly: acm_request_events is
+            // append-only, so this is the audit history of the request.
+            $eventStmt = $pdo->prepare(
+                'SELECT event, actor_id, note, meta, created_at'
+                . ' FROM acm_request_events WHERE request_id = :rid ORDER BY id ASC LIMIT 200'
+            );
+            $eventStmt->execute([':rid' => (int)$row['id']]);
+            $requestEvents = $eventStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            // Candidates are SUGGESTIONS for the officer, never an
+            // automatic match: the approval binds to whichever person
+            // the officer picks, and match_basis records how it was
+            // justified.
+            acm_ok([
+                'request' => $row,
+                'candidates' => $requestService->candidates($row),
+                'events' => is_array($requestEvents) ? $requestEvents : [],
+            ]);
+            break;
+        }
+
+        case 'request_claim': {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_REQUEST, 'claim')) {
+                acm_err('Access denied.', 403);
+            }
+            $requestService = new AcmActivationRequestService($pdo);
+            $id = (int)($_POST['id'] ?? 0);
+            if (!$requestService->claim($id, $actorId)) {
+                acm_err('That request is no longer available to claim.', 409);
+            }
+            acm_audit($pdo, 'acm.request.claimed', ['request_id' => $id], 'acm_activation_request', $id);
+            acm_ok(['claimed' => true]);
+            break;
+        }
+
+        case 'request_reject': {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_REQUEST, 'reject')) {
+                acm_err('Access denied.', 403);
+            }
+            $requestService = new AcmActivationRequestService($pdo);
+            $id = (int)($_POST['id'] ?? 0);
+            try {
+                if (!$requestService->reject($id, $actorId, (string)($_POST['reason'] ?? ''))) {
+                    acm_err('That request was already decided.', 409);
+                }
+            } catch (InvalidArgumentException $e) {
+                acm_err($e->getMessage(), 422);
+            }
+            acm_audit($pdo, 'acm.request.rejected', ['request_id' => $id], 'acm_activation_request', $id);
+            acm_ok(['rejected' => true]);
+            break;
+        }
+
+        case 'request_approve': {
+            if (!AcmPolicy::can($role, AcmPolicy::RES_REQUEST, 'approve')) {
+                acm_err('Access denied.', 403);
+            }
+            $requestService = new AcmActivationRequestService($pdo);
+            $decisionService = new AcmRequestDecisionService($pdo, $tickets, $persons);
+
+            $id = (int)($_POST['id'] ?? 0);
+            $personId = (int)($_POST['person_id'] ?? 0);
+            $memberId = isset($_POST['member_id']) && $_POST['member_id'] !== '' ? (int)$_POST['member_id'] : null;
+            $guardianId = isset($_POST['guardian_id']) && $_POST['guardian_id'] !== '' ? (int)$_POST['guardian_id'] : null;
+
+            $requestRow = $requestService->get($id);
+            if ($requestRow === null) {
+                acm_err('Request not found.', 404);
+            }
+            $personRow = $persons->find($personId);
+            if ($personRow === null) {
+                acm_err('The selected person was not found.', 404);
+            }
+            // match_basis is COMPUTED from what the officer chose, so the
+            // audit trail records whether the code and the name agreed.
+            $basis = AcmActivationRequestService::matchBasis($requestRow, $personRow);
+            try {
+                $result = $decisionService->approve($id, $actorId, $personId, $memberId, $guardianId, $basis);
+            } catch (InvalidArgumentException $e) {
+                acm_err($e->getMessage(), 422);
+            }
+            acm_audit($pdo, 'acm.request.approved', [
+                'request_id' => $id,
+                'ticket_no' => (string)$result['ticket_no'],
+                'match_basis' => $basis,
+            ], 'acm_activation_ticket', (int)$result['ticket_id']);
+            acm_ok(['ticket' => $result, 'match_basis' => $basis]);
+            break;
+        }
+
+        // ── S11: device recovery for an active account ─────────
+        case 'device_recover': {
+            if ($method !== 'POST') {
+                acm_err('Method not allowed.', 405);
+            }
+            if (!AcmPolicy::can($role, AcmPolicy::RES_CODE, 'issue')) {
+                acm_err('Access denied.', 403);
+            }
+            $personId = (int)($_POST['person_id'] ?? 0);
+            $accountType = (string)($_POST['account_type'] ?? '');
+            $reason = trim((string)($_POST['reason'] ?? ''));
+            if (!in_array($accountType, ['member', 'parent'], true)) {
+                acm_err('Unknown account type.', 400);
+            }
+            if (mb_strlen($reason) < 3 || mb_strlen($reason) > 2000) {
+                acm_err('A reason (3-2000 chars) is required.', 400);
+            }
+            $person = $persons->find($personId);
+            if ($person === null) {
+                acm_err('The selected person was not found.', 404);
+            }
+
+            // Only an ACTIVE account is recoverable. A pending account is
+            // a different problem (reissue the activation code) and a
+            // suspended one must not be given a fresh device.
+            $active = false;
+            foreach ($persons->accounts($personId) as $account) {
+                if ((string)($account['account_type'] ?? '') === $accountType
+                    && (string)($account['status'] ?? '') === 'active'
+                    && (int)($account['is_active'] ?? 0) === 1) {
+                    $active = true;
+                    break;
+                }
+            }
+            if (!$active) {
+                acm_err('That person has no active account of that type.', 409);
+            }
+
+            // A recovery ticket goes through the SAME path as any other:
+            // created at 'submitted', decided by the office, then the
+            // existing screen issues the device_add code. Nothing here
+            // rewrites a ticket status or mints a grant directly.
+            $memberId = isset($person['member_id']) && $person['member_id'] !== null ? (int)$person['member_id'] : 0;
+            $guardianId = isset($person['guardian_id']) && $person['guardian_id'] !== null ? (int)$person['guardian_id'] : 0;
+            if ($accountType === 'member' && $memberId <= 0) {
+                acm_err('This person has no linked member record.', 409);
+            }
+            if ($accountType === 'parent' && $guardianId <= 0) {
+                acm_err('This person has no linked guardian record.', 409);
+            }
+            try {
+                $recovery = $tickets->create([
+                    'person_id'    => $personId,
+                    'account_type' => $accountType,
+                    'member_id'    => $accountType === 'member' ? $memberId : null,
+                    'guardian_id'  => $accountType === 'parent' ? $guardianId : null,
+                    'note'         => 'Device recovery: ' . $reason,
+                ], $actorId);
+            } catch (InvalidArgumentException $e) {
+                acm_err($e->getMessage(), 409);
+            }
+
+            acm_audit($pdo, 'acm.device_recovery.requested', [
+                'person_id'    => $personId,
+                'account_type' => $accountType,
+                'ticket_no'    => (string)($recovery['ticket_no'] ?? ''),
+                'reason'       => $reason,
+            ], 'acm_activation_ticket', (int)$recovery['id']);
+
+            acm_ok([
+                'ticket_id' => (int)$recovery['id'],
+                'ticket_no' => (string)($recovery['ticket_no'] ?? ''),
+            ]);
             break;
         }
 

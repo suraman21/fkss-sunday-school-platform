@@ -260,16 +260,18 @@ class P1CDoNotTouch(unittest.TestCase):
         body = method_body(self.ldb, 'Future<void> cacheMezmurDays(')
         self.assertNotIn('pending_mezmur', body)
 
-    def test_mezmur_attendance_screen_unchanged(self):
+    def test_mezmur_attendance_screen_stays_local_first(self):
         attend = read(ATTEND)
-        # Its local-first sheet order is intact (cache → pending →
-        # network) and the outbox write entry point is untouched.
+        # The INVARIANT is the order — cache → pending → network — not the
+        # method names. sql/109 replaced the section-scoped variants with
+        # class-scoped ones; a renamed call would have silently broken this
+        # contract, which is exactly what this test exists to prevent.
         sheet = method_body(attend, 'Future<void> _loadSheet()')
-        self.assertLess(sheet.find('getCachedMezmurSheet'),
-                        sheet.find('getPendingMezmurRecords'))
-        self.assertLess(sheet.find('getPendingMezmurRecords'),
-                        sheet.find('getMezmurSheet'))
-        self.assertIn('await _db.saveMezmurLocal(', attend)
+        self.assertLess(sheet.find('getCachedMezmurClassSheet'),
+                        sheet.find('getPendingMezmurClassRecords'))
+        self.assertLess(sheet.find('getPendingMezmurClassRecords'),
+                        sheet.find('getMezmurClassSheet'))
+        self.assertIn('await _db.saveMezmurClassLocal(', attend)
         # No P1-C cache references leaked into the taker screen.
         self.assertNotIn('cached_mezmur_days', attend)
 

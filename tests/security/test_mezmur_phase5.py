@@ -219,7 +219,7 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertIn("The server took too long to answer", self.js)
 
     def test_js_lazy_tabs(self):
-        self.assertIn("var tabLoaded = { overview: false, library: false, attendance: false, analytics: false, takers: false };", self.js)
+        self.assertIn("var tabLoaded = { overview: false, library: false, attendance: false, analytics: false, takers: false, roster: false };", self.js)
         self.assertIn("window.switchSection = function (name) {", self.js)
         self.assertIn("_origSwitch(name);", self.js)
         # DOMContentLoaded loads ONLY the active tab (wiring block)
@@ -233,9 +233,14 @@ class MezmurPhase5Tests(unittest.TestCase):
     def test_web_attendance_is_readonly_review_console(self):
         # The department INSPECTS and REVIEWS; taking attendance lives
         # exclusively in the mobile app (product decision 2026-08-28).
+        # sql/109: the axis is a CLASS picker (mzViewClass); the section
+        # picker survives ONLY as legacy history, because section-era
+        # packets hold no class id and cannot be re-derived.
         for token in [
-            "action=sections",
-            "mzViewSection",
+            "action=classes",
+            "mzViewClass",
+            "mzViewLegacySection",
+            "viewLegacySheet",
             "viewSheet",
             "quickReview",
             "mzRvDecision",
@@ -258,7 +263,10 @@ class MezmurPhase5Tests(unittest.TestCase):
         # Excel export, detail + review modals.
         for token in [
             'id="mzSubTabDraft"', 'id="mzSubTabSubmitted"', 'id="mzSubTabInsights"',
-            'id="mzSubStatsRow"', 'id="mzSubInsights"', 'id="mzSubSection"',
+            # sql/109: the filter is the class axis. The contract being
+            # protected here is "the console has the edu clone's filters",
+            # not the word 'section'.
+            'id="mzSubStatsRow"', 'id="mzSubInsights"', 'id="mzSubClass"',
             'id="mzSubmissionsList"',
         ]:
             self.assertIn(token, self.shell)
@@ -279,7 +287,10 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertIn("Read-only — sheets are recorded and submitted from the mobile app.", self.shell)
         self.assertIn("Review Queue", self.shell)
         self.assertNotIn("Take Attendance", self.shell)
-        self.assertIn('id="mzViewSection"', self.shell)
+        self.assertIn('id="mzViewClass"', self.shell)
+        self.assertIn('id="mzViewLegacySection"', self.shell)
+        # the legacy picker is labelled as history, not as a live axis
+        self.assertIn("Section history (legacy)", self.shell)
 
     def test_program_types_removed_from_web_ui(self):
         self.assertNotIn("mzAttProgram", self.shell)
@@ -306,10 +317,12 @@ class MezmurPhase5Tests(unittest.TestCase):
 
     # ── mobile v2: teacher clone ──────────────────────────────
     def test_mobile_screen_teacher_clone(self):
+        # sql/109: the axis is a CLASS. The old section calls must be gone from
+        # the taker screen, not merely unused beside the new ones.
         for token in [
-            "_loadSections()",
-            "getMezmurSections()",
-            "cacheMezmurSections(",
+            "_loadClasses()",
+            "getMezmurClasses()",
+            "cacheMezmurClasses(",
             "'present',\n    'absent',\n    'late',\n    'excused',",
             "_statusBtn('E', 'excused'",
             "_editNote(",
@@ -340,11 +353,23 @@ class MezmurPhase5Tests(unittest.TestCase):
         self.assertNotIn("_program", self.analytics)
         self.assertNotIn("program_type", self.analytics)
 
-    def test_mobile_outbox_is_section_scoped(self):
-        self.assertIn("saveMezmurLocal(_selectedDate, section, _records()", self.screen)
-        self.assertIn("getPendingMezmurRecords(date, section)", self.screen)
-        self.assertIn("cacheMezmurSheet(_selectedDate, section", self.screen)
-        self.assertIn("getMezmurSheet(date, section: section)", self.screen)
+    def test_mobile_outbox_is_class_scoped(self):
+        # The durable outbox still keys on (date, section) — that column is the
+        # business key and changing it is the F8 data-loss surface. A class
+        # sheet rides it with an opaque `class:<id>` bucket instead, so the
+        # screen must call the class-scoped helpers and never the raw ones.
+        self.assertIn("saveMezmurClassLocal(_selectedDate, classId", self.screen)
+        self.assertIn("getPendingMezmurClassRecords(date, classId)", self.screen)
+        self.assertIn("cacheMezmurClassSheet(_selectedDate, classId", self.screen)
+        self.assertIn("getMezmurClassSheet(date, classId)", self.screen)
+        for legacy in [
+            "getMezmurSections(",
+            "cacheMezmurSections(",
+            "getCachedMezmurSections(",
+            "saveMezmurLocal(",
+            "getMezmurSheet(",
+        ]:
+            self.assertNotIn(legacy, self.screen, legacy + " still in the taker screen")
 
     # ── php -l (when a PHP CLI is available) ──────────────────
     def test_php_lint_new_backend_files(self):
@@ -709,8 +734,9 @@ class WordIndexSearchTests(unittest.TestCase):
         self.assertIn("searchScore($search, (string)$r['title'], (string)($r['lyrics'] ?? ''))", self.api)  # P28 single title
 
     def test_reconciler_drops_fulltext_creates(self):
-        self.assertIn("public const INDEXES = [];", self.rec)
         self.assertNotIn("ADD FULLTEXT INDEX", self.rec)
+        # INDEXES may list plain B-tree keys (sql/109) but never FULLTEXT.
+        self.assertNotIn("FULLTEXT KEY", self.rec)
 
     def test_mobile_store_searches_lyrics(self):
         self.assertIn("score += 50;", self.store)
@@ -1755,7 +1781,15 @@ class MezmurDeploymentResilienceTests(unittest.TestCase):
     def test_section_sheet_marks_query_is_exception_safe(self):
         # fetchSectionSheet: marks read wrapped so a legacy DB degrades
         # to an unmarked sheet instead of WBSS-U01.
-        chunk = self.att_service.split("fetchSectionSheet")[1][:2200]
+        #
+        # Anchor on the DEFINITION, not the first mention. The old split on
+        # "fetchSectionSheet" assumed nothing above the method ever named it,
+        # so documenting the method in the file/class header silently moved the
+        # 2200-char window into the class preamble and failed this test while
+        # the guard it protects was still perfectly intact.
+        marker = "public static function fetchSectionSheet"
+        self.assertIn(marker, self.att_service, "fetchSectionSheet() definition vanished")
+        chunk = self.att_service.split(marker)[1][:2200]
         self.assertIn("try {", chunk)
         self.assertIn("catch (\\Throwable $e)", chunk)
         self.assertIn("$marks = [];", chunk)
@@ -1790,7 +1824,10 @@ class MezmurDeploymentResilienceTests(unittest.TestCase):
         # the outdated-server hint now lives only in the error path,
         # and the warning banner family is still used for returns/lock.
         self.assertNotIn("_staleServer", self.screen)
-        self.assertIn("sql/024_mezmur_submissions.sql", self.screen)
+        # sql/109 added a migration the taker screen now depends on, so the
+        # outdated-server hint must name it (the old 024 alone would send an
+        # admin after the wrong fix).
+        self.assertIn("sql/109_mezmur_class_attendance.sql", self.screen)
         self.assertIn("StatusBanner.warning", self.screen)
 
     # ── 3. bounded POSTs (no more Saving… forever) ──────────────
@@ -2016,7 +2053,10 @@ class MezmurAdvancedSearchTests(unittest.TestCase):
         # tokenized by InnoDB FTS; dead index builds matched nothing).
         self.assertIn("'mezmur_hymn_words'", self.rec)
         self.assertIn("backfillHymnWords", self.rec)
-        self.assertIn("public const INDEXES = [];", self.rec)
+        # INDEXES now carries sql/109's non-FTS keys (BUG-6) — still no
+        # FULLTEXT creation anywhere in the reconciler.
+        self.assertIn("public const INDEXES", self.rec)
+        self.assertNotIn("ADD FULLTEXT INDEX", self.rec)
         self.assertIn("missing_indexes", self.rec)
 
     def test_client_instant_search_ux(self):
@@ -2101,8 +2141,13 @@ class MezmurAuditHardeningTests(unittest.TestCase):
     def test_packet_lifecycle_is_audited(self):
         self.assertIn("packet_upsert", self.sub_service)
         self.assertIn("auditPacket", self.sub_service)
-        # both write paths (update + insert) record the trail
-        self.assertEqual(self.sub_service.count("self::auditPacket("), 2)
+        # both write paths (update + insert) record the trail — for BOTH
+        # packet kinds: the legacy section-keyed pairs and, since sql/109,
+        # the class-keyed pairs in upsertClassPacket(). Two calls each.
+        self.assertEqual(self.sub_service.count("self::auditPacket("), 4)
+        for fn in ("function upsert(", "function upsertClassPacket("):
+            body = self.sub_service.split(fn)[1].split("\n    }\n")[0]
+            self.assertEqual(body.count("self::auditPacket("), 2, fn)
 
     # ── least privilege: lock override is an admin power ──────
     def test_write_override_is_admin_only(self):
@@ -2126,6 +2171,9 @@ class MezmurAuditHardeningTests(unittest.TestCase):
         )
 
     def test_mobile_route_never_force_overrides(self):
+        # Least-privilege contract (2026-08-28): lock overrides live on
+        # the web console ONLY — the mobile route (taker-side) must never
+        # carry a force escape, even after the BUG-4 cross-axis guards.
         self.assertNotIn("'force'", self.route)
 
     # ── integrity: clamps + calendar-real dates ───────────────
@@ -2288,9 +2336,10 @@ class MezmurOfflineHymnTests(unittest.TestCase):
             self.route.count("apiRoleIs($auth, $MEZMUR_LIBRARY_WRITE_ROLES)"),
             len(self.WRITE_ACTIONS),
         )
-        # Idempotency keys: the 12 offline-replayable writes (library,
-        # taxonomy, media, lyrics, sheet, submission review).
-        self.assertEqual(self.route.count("apiIdempotencyBegin("), 12)
+        # Idempotency keys: the 13 offline-replayable writes (library,
+        # taxonomy, media, lyrics, sheet, submission review, and — since
+        # sql/109 — the class-keyed class-sheet save).
+        self.assertEqual(self.route.count("apiIdempotencyBegin("), 13)
         self.assertGreaterEqual(self.route.count("isApiRateLimited('mezmur_hymn_write'"), 4)
         # the three media writes get their own bucket
         self.assertEqual(self.route.count("isApiRateLimited('mezmur_audio_write'"), 3)

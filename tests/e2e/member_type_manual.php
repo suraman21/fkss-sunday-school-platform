@@ -27,7 +27,7 @@ $conn->set_charset('utf8mb4');
 // Minimal service-facing schema: no FULLTEXT indexes (unsupported by
 // MariaDB TEMPORARY InnoDB tables), foreign keys or persistent DDL.
 $tables = [
-    'members' => 'id INT PRIMARY KEY, full_name_am VARCHAR(150), student_name VARCHAR(150), father_name VARCHAR(150), member_type VARCHAR(30), age_group VARCHAR(20), member_code VARCHAR(30) UNIQUE, legacy_member_code VARCHAR(30), is_teacher TINYINT DEFAULT 0, is_staff TINYINT DEFAULT 0, is_committee TINYINT DEFAULT 0, is_volunteer TINYINT DEFAULT 0, status VARCHAR(20) DEFAULT \'active\'',
+    'members' => 'id INT PRIMARY KEY, full_name_am VARCHAR(150), student_name VARCHAR(150), father_name VARCHAR(150), member_type VARCHAR(30), age_group VARCHAR(20), member_code VARCHAR(30) UNIQUE, legacy_member_code VARCHAR(30), id_card_status ENUM(\'none\',\'pending\',\'generated\') NOT NULL DEFAULT \'none\', qr_code_path VARCHAR(255) DEFAULT NULL, is_teacher TINYINT DEFAULT 0, is_staff TINYINT DEFAULT 0, is_committee TINYINT DEFAULT 0, is_volunteer TINYINT DEFAULT 0, status VARCHAR(20) DEFAULT \'active\'',
     'users' => 'id INT PRIMARY KEY, username VARCHAR(50), full_name VARCHAR(100), role VARCHAR(50), password_hash VARCHAR(255), member_id INT, is_active TINYINT DEFAULT 1',
     'staff_positions' => 'id INT PRIMARY KEY, role_code VARCHAR(20), title_en VARCHAR(100), department_id INT NULL, legacy_flag VARCHAR(20), sort_order INT DEFAULT 0, is_active TINYINT DEFAULT 1',
     'member_staff_positions' => 'member_id INT, position_id INT, assigned_by INT, PRIMARY KEY (member_id, position_id)',
