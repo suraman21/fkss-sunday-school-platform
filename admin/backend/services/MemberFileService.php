@@ -14,6 +14,8 @@ require_once __DIR__ . '/MemberPhotoMediaService.php';
 final class MemberFileService
 {
     public const MAX_BYTES = 5242880;
+    /** Stored master longest-side cap — Telegram-style downscale target. */
+    public const STORAGE_MAX_EDGE = 4096;
     public const PRIVATE_PREFIX = 'private://members/';
 
     private const IMAGE_MIMES = [
@@ -36,7 +38,7 @@ final class MemberFileService
     /**
      * @return array{path:?string,error:?string}
      */
-    public static function storeRequestUpload(string $field): array
+    public static function storeRequestUpload(string $field, bool $deferRenditions = false): array
     {
         if (!isset(self::FIELDS[$field])) {
             return ['path' => null, 'error' => 'Unsupported upload field.'];
@@ -65,8 +67,17 @@ final class MemberFileService
         $extension = self::IMAGE_MIMES[$mime] ?? null;
         $reencodedTmp = null;
         if ($extension !== null) {
-            if (@getimagesize($tmp) === false) {
+            $gis = @getimagesize($tmp);
+            if ($gis === false) {
                 return ['path' => null, 'error' => 'The file is not a valid image.'];
+            }
+            // Decompression-bomb guard: reject absurd dimensions before any
+            // decode (a small PNG can declare a gigantic canvas).
+            if ($gis[0] < 8 || $gis[1] < 8
+                || $gis[0] > \App\Services\MemberPhotoMediaService::MAX_DIMENSION
+                || $gis[1] > \App\Services\MemberPhotoMediaService::MAX_DIMENSION
+                || ($gis[0] * $gis[1]) > \App\Services\MemberPhotoMediaService::MAX_PIXELS) {
+                return ['path' => null, 'error' => 'Image dimensions are too large to process.'];
             }
             // Re-encode the image to strip EXIF metadata and any appended
             // payload (polyglot protection). Falls back to the original upload
@@ -109,13 +120,19 @@ final class MemberFileService
             if ($spec['category'] === 'guardian_photos'
                 && MemberPhotoMediaService::isConfigured()
                 && MemberPhotoMediaService::storeFile($tmp, 'members/guardian_photos/' . $name, $mime)) {
-                // Square-crop ladder for guardian photos too (served via
-                // member_file.php?size=). Fail-soft, before tmp cleanup.
-                MemberPhotoMediaService::generateRenditions(
-                    $tmp, self::PRIVATE_PREFIX . $spec['category'] . '/' . $name
-                );
-                if ($reencodedTmp !== null) @unlink($reencodedTmp);
-                return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
+                $storedPath = self::PRIVATE_PREFIX . $spec['category'] . '/' . $name;
+                if (!$deferRenditions) {
+                    // Square-crop ladder for guardian photos too (served via
+                    // member_file.php?size=). Fail-soft, before tmp cleanup.
+                    MemberPhotoMediaService::generateRenditions($tmp, $storedPath);
+                }
+                $cleanupTemp = $reencodedTmp !== null;
+                if ($reencodedTmp !== null && !$deferRenditions) @unlink($reencodedTmp);
+                return [
+                    'path' => $storedPath, 'error' => null,
+                    'rendition_source' => $deferRenditions ? $tmp : null,
+                    'rendition_cleanup' => $deferRenditions && $cleanupTemp,
+                ];
             }
             $base = self::privateRoot();
             $dir = $base . '/' . $spec['category'];
@@ -132,13 +149,17 @@ final class MemberFileService
                 return ['path' => null, 'error' => 'The file could not be saved.'];
             }
             @chmod($target, 0600);
-            if ($spec['category'] === 'guardian_photos') {
+            if ($spec['category'] === 'guardian_photos' && !$deferRenditions) {
                 MemberPhotoMediaService::generateRenditions(
                     $target, self::PRIVATE_PREFIX . $spec['category'] . '/' . $name
                 );
             }
             if ($reencodedTmp !== null) @unlink($reencodedTmp);
-            return ['path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null];
+            return [
+                'path' => self::PRIVATE_PREFIX . $spec['category'] . '/' . $name, 'error' => null,
+                'rendition_source' => ($deferRenditions && $spec['category'] === 'guardian_photos') ? $target : null,
+                'rendition_cleanup' => false,
+            ];
         }
 
         $publicStored = 'uploads/members/' . $spec['category'] . '/' . $name;
@@ -149,12 +170,17 @@ final class MemberFileService
                 if ($reencodedTmp !== null) @unlink($reencodedTmp);
                 return ['path' => null, 'error' => 'Cloud storage is unavailable. Please try again.'];
             }
-            // Square-crop ladder — fail-soft, before tmp cleanup.
-            if ($spec['category'] === 'photos') {
+            if ($spec['category'] === 'photos' && !$deferRenditions) {
+                // Square-crop ladder — fail-soft, before tmp cleanup.
                 MemberPhotoMediaService::generateRenditions($tmp, $publicStored);
             }
-            if ($reencodedTmp !== null) @unlink($reencodedTmp);
-            return ['path' => $publicStored, 'error' => null];
+            $renditionTemp = $reencodedTmp !== null;
+            if ($reencodedTmp !== null && !$deferRenditions) @unlink($reencodedTmp);
+            return [
+                'path' => $publicStored, 'error' => null,
+                'rendition_source' => ($deferRenditions && $spec['category'] === 'photos') ? $tmp : null,
+                'rendition_cleanup' => $deferRenditions && $renditionTemp,
+            ];
         }
         $dir = self::publicRoot() . '/' . $spec['category'];
         if (!self::ensureDirectory($dir, 0755)) {
@@ -170,11 +196,15 @@ final class MemberFileService
             return ['path' => null, 'error' => 'The photo could not be saved.'];
         }
         @chmod($target, 0644);
-        if ($spec['category'] === 'photos') {
+        if ($spec['category'] === 'photos' && !$deferRenditions) {
             MemberPhotoMediaService::generateRenditions($target, $publicStored);
         }
         if ($reencodedTmp !== null) @unlink($reencodedTmp);
-        return ['path' => 'uploads/members/' . $spec['category'] . '/' . $name, 'error' => null];
+        return [
+            'path' => 'uploads/members/' . $spec['category'] . '/' . $name, 'error' => null,
+            'rendition_source' => ($deferRenditions && $spec['category'] === 'photos') ? $target : null,
+            'rendition_cleanup' => false,
+        ];
     }
 
     /** Resolve only private URI paths or the two protected legacy directories. */
@@ -274,6 +304,30 @@ final class MemberFileService
             }
             if (!($img instanceof \GdImage)) {
                 return null;
+            }
+            // Phone photos carry an EXIF rotation tag that re-encoding
+            // strips — bake the orientation into the pixels first.
+            $img = \App\Services\MemberPhotoMediaService::applyExifOrientation($img, $source);
+            // Telegram-style master cap: keep the stored original light —
+            // the ladder only serves ≤1280 and prints stop at 4096.
+            $edge = max(imagesx($img), imagesy($img));
+            if ($edge > self::STORAGE_MAX_EDGE) {
+                $scale = self::STORAGE_MAX_EDGE / $edge;
+                $nw = max(8, (int)round(imagesx($img) * $scale));
+                $nh = max(8, (int)round(imagesy($img) * $scale));
+                $scaled = imagecreatetruecolor($nw, $nh);
+                if ($scaled instanceof \GdImage) {
+                    if ($extension === 'png' || $extension === 'webp') {
+                        imagealphablending($scaled, false);
+                        imagesavealpha($scaled, true);
+                        imagefill($scaled, 0, 0, imagecolorallocatealpha($scaled, 255, 255, 255, 127));
+                    } else {
+                        imagefill($scaled, 0, 0, imagecolorallocate($scaled, 255, 255, 255));
+                    }
+                    imagecopyresampled($scaled, $img, 0, 0, 0, 0, $nw, $nh, imagesx($img), imagesy($img));
+                    imagedestroy($img);
+                    $img = $scaled;
+                }
             }
             $tmp = tempnam(sys_get_temp_dir(), 'reenc_');
             if ($tmp === false) {

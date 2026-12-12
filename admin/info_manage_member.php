@@ -22,6 +22,9 @@ if (!function_exists('chk')) {
 if (!function_exists('fixPath')) {
     function fixPath($path) {
         if (empty($path)) return '';
+        // Quotes/control chars would break the onclick/src attribute sinks
+        // downstream — mirror the tgAvatarSafeSrc reject set.
+        if (preg_match('/[\'"<>`\x00-\x1F\x7F]/', (string)$path)) return '';
         if (strpos($path, 'http') === 0) return $path;
         $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
         if ($r2 !== '') return $r2;
@@ -124,6 +127,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     });
     
     $newUploadedPaths = [];
+    $deferredRenditions = [];
     $uploadsCommitted = false;
     try {
         // Validate CSRF token
@@ -271,9 +275,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
 
     // File validation/storage is isolated from the UI and database update.
-    $storeUpload = static function (string $field) use (&$newUploadedPaths): ?string {
+    $storeUpload = static function (string $field) use (&$newUploadedPaths, &$deferredRenditions): ?string {
         try {
-            $result = \App\Services\MemberFileService::storeRequestUpload($field);
+            // Defer the rendition ladder: it runs after the JSON response
+            // (GD + R2 PUTs) so the save itself stays instant.
+            $result = \App\Services\MemberFileService::storeRequestUpload($field, true);
         } catch (Throwable $uploadBoom) {
             // Unexpected storage failure (R2/GD/temp): surface it as an
             // upload error with its log reference — never the generic save error.
@@ -285,8 +291,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($result['path'] !== null) {
             $newUploadedPaths[] = $result['path'];
+            if (!empty($result['rendition_source'])) {
+                $deferredRenditions[] = [
+                    'source' => (string)$result['rendition_source'],
+                    'key' => (string)$result['path'],
+                    'cleanup' => !empty($result['rendition_cleanup']),
+                ];
+            }
         }
         return $result['path'];
+    };
+    // Best-effort cleanup for deferred ladder temps on any failure path
+    // (the stored files themselves are discarded with $newUploadedPaths).
+    $cleanupDeferred = static function () use (&$deferredRenditions): void {
+        foreach ($deferredRenditions as $dr) {
+            if (!empty($dr['cleanup'])) @unlink($dr['source']);
+        }
+        $deferredRenditions = [];
     };
     $student_photo_path      = $storeUpload('student_photo') ?? $cur['student_photo_path'];
     $guardian_photo_path     = $storeUpload('guardian_photo') ?? $cur['guardian_photo_path'];
@@ -447,9 +468,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             error_log('Search write-through failed for member ' . $id . ': ' . $searchError->getMessage());
         }
         echo json_encode(['status' => 'success', 'message' => 'Member updated successfully']); 
+        // Photo ladder work (GD + R2 PUTs) runs AFTER the response so the
+        // save feels instant; the sheet's onerror fallbacks cover the brief
+        // window before the @N copies exist. Fail-soft by contract.
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        }
+        foreach ($deferredRenditions as $dr) {
+            try {
+                \App\Services\MemberPhotoMediaService::generateRenditions($dr['source'], $dr['key']);
+            } catch (Throwable $drError) {
+                error_log('Deferred photo renditions failed: ' . $drError->getMessage());
+            }
+        }
+        $cleanupDeferred();
     } else { 
         $conn->rollback();
         foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
+        $cleanupDeferred();
         $updateRef = reportInternalError('Member update execution failed', $stmt->error);
         echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
@@ -458,6 +494,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException $e) {
         try { $conn->rollback(); } catch (Throwable $r) {}
         foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
+        $cleanupDeferred();
         $uploadMessage = $e->getMessage();
         echo json_encode(['status' => 'error', 'message' => 'Upload error: ' . $uploadMessage]);
     } catch (Throwable $e) {
@@ -465,6 +502,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$uploadsCommitted) {
             foreach ($newUploadedPaths as $uploadedPath) \App\Services\MemberFileService::discard($uploadedPath);
         }
+        $cleanupDeferred();
         $updateRef = reportInternalError('Member update failed', $e);
         echo json_encode(['status' => 'error', 'message' => 'Unable to update the member. (ref SSMS:' . $updateRef . ')']);
     }
