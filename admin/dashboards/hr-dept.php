@@ -100,6 +100,7 @@ if (isset($conn)) {
             membership_tier,
             status,
             current_section,
+            student_photo_path,
             created_at
          FROM members
          WHERE status != 'archived'
@@ -123,6 +124,7 @@ if (isset($conn)) {
             father_name, 
             grandfather_name, 
             phone_number, 
+            student_photo_path,
             registered_at
          FROM members
          WHERE membership_tier = 'temporary' 
@@ -209,6 +211,7 @@ $recentMembers = array_map(function ($row) {
     $name = trim(($row['student_name'] ?? '') . ' ' . ($row['father_name'] ?? '') . ' ' . ($row['grandfather_name'] ?? ''));
     return [
         'name'   => $name ?: '—',
+        'photo_url' => tgPhotoUrl($row['student_photo_path'] ?? ''),
         'type'   => $row['member_type'] ?? 'መደበኛ',
         'status' => ucfirst($row['status'] ?? 'Active'),
         'section'=> $row['current_section'] ?? '',
@@ -1033,7 +1036,7 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
                                 <?php foreach ($eligibleUpgrades as $m): ?>
                                 <tr class="hover:bg-amber-100/50 transition">
                                     <td class="px-3 py-2 font-medium text-amber-900">
-                                        <?= htmlspecialchars(trim($m['student_name'].' '.$m['father_name'].' '.$m['grandfather_name'])) ?>
+                                        <div style="display:flex;align-items:center;gap:.5rem;min-width:0"><?= tgAvatarHtml(trim($m['student_name'].' '.$m['father_name'].' '.$m['grandfather_name']), tgPhotoUrl($m['student_photo_path'] ?? ''), 30) ?><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><?= htmlspecialchars(trim($m['student_name'].' '.$m['father_name'].' '.$m['grandfather_name'])) ?></span></div>
                                     </td>
                                     <td class="px-3 py-2 text-amber-800 text-xs">
                                         <?= date('M j, Y', strtotime($m['registered_at'])) ?>
@@ -1155,7 +1158,9 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
                             <tbody class="divide-y divide-slate-100">
                             <?php foreach ($recentMembers as $row): ?>
                                 <tr class="hover:bg-slate-50">
-                                    <td class="py-2 px-2 sm:px-3 amharic-text"><?= e($row['name']) ?></td>
+                                    <td class="py-2 px-2 sm:px-3 amharic-text">
+                                        <div style="display:flex;align-items:center;gap:.5rem;min-width:0"><?= tgAvatarHtml($row['name'], $row['photo_url'] ?? null, 32) ?><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><?= e($row['name']) ?></span></div>
+                                    </td>
                                     <td class="py-2 px-2 sm:px-3 amharic-text">
                                         <?= e($row['type']) ?>
                                     </td>
@@ -2330,6 +2335,7 @@ if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
                 </div>
             </section>
 
+<script src="/admin/js/tg_avatar.js?v=<?= SSMS_ASSET_VER ?>"></script>
 <script src="/admin/js/paginated-list.js?v=20261022p"></script>
 <script>window.WBWS_SECTIONS=<?= json_encode(array_map(static function($sec){return $sec['am'].' ('.$sec['letter'].')';}, \App\Services\MemberCategory::sections()), JSON_UNESCAPED_UNICODE) ?>;</script>
         <script src="/admin/js/all-members.js?v=20261022p" defer></script>
@@ -4334,7 +4340,7 @@ function showDuplicateWarning(matches) {
                     </div>
                     <div class="flex-1 min-w-0">
                         <div class="flex items-start justify-between gap-2 mb-2">
-                            <h4 class="font-bold text-slate-800 text-sm">${escapeHtml(fullName)}</h4>
+                            <div class="flex items-center gap-2 min-w-0">${window.TgAvatar?TgAvatar.html(fullName,m.student_photo_path,40):''}<h4 class="font-bold text-slate-800 text-sm min-w-0">${escapeHtml(fullName)}</h4></div>
                             <span class="px-2 py-1 ${statusClass} rounded-lg text-[10px] font-bold flex-shrink-0">
                                 ${statusText}
                             </span>

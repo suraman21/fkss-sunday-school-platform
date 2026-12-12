@@ -182,9 +182,9 @@ acm_chrome_open(
         <div class="v2-card-head <?= $accounts === [] ? 'is-warn' : 'is-ok' ?>">
             <i class="fa-solid <?= $accounts === [] ? 'fa-circle-minus' : 'fa-circle-check' ?>"
                style="color:var(--<?= $accounts === [] ? 'v2-warn' : 'v2-ok' ?>)"></i>
-            <strong class="amharic" style="color:var(--v2-ink);font-size:var(--v2-t-small)">
+            <span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0"><?= tgAvatarHtml(trim((string)($person['full_name_am'] ?? '')), null, 26) ?><strong class="amharic" style="color:var(--v2-ink);font-size:var(--v2-t-small)">
                 <?= e((string)($person['full_name_am'] ?? '')) ?>
-            </strong>
+            </strong></span>
             <?php if (!empty($person['full_name_en'])): ?>
                 <span style="color:var(--v2-ink-3);font-size:var(--v2-t-small)">
                     <?= e((string)$person['full_name_en']) ?>

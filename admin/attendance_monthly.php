@@ -169,6 +169,7 @@ $schoolName = defined('SCHOOL_NAME_SHORT') ? SCHOOL_NAME_SHORT : 'SSMS';
 
 <div id="am-modal-root"></div>
 <script>window.AM_CONFIG = <?= json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;</script>
+<script src="/admin/js/tg_avatar.js?v=<?= $assetVer ?>"></script>
 <script src="/admin/js/attendance_monthly.js?v=<?= $assetVer ?>"></script>
 </body>
 </html>

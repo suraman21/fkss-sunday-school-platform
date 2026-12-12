@@ -299,7 +299,7 @@ acm_chrome_open('queue', (string)($ticket['ticket_no'] ?? 'Ticket'),
             </div>
             <div class="v2-card-body">
                 <div class="v2-identity">
-                    <div class="v2-photo"><i class="fa-solid fa-user"></i></div>
+                    <div class="v2-photo"><?= tgAvatarHtml(trim((string)($ticket['full_name_am'] ?? $ticket['full_name_en'] ?? 'T')), null, 96) ?></div>
                     <div style="min-width:0">
                         <div class="v2-name amharic"><?= e((string)($ticket['full_name_am'] ?? '')) ?></div>
                         <?php if (($ticket['full_name_en'] ?? '') !== ''): ?>
@@ -347,9 +347,8 @@ acm_chrome_open('queue', (string)($ticket['ticket_no'] ?? 'Ticket'),
             <div class="v2-card-body">
                 <?php if (is_array($member)): ?>
                     <dl class="v2-facts" style="margin-top:0;padding-top:0;border-top:none">
-                        <div class="v2-fact"><dt>Member</dt><dd class="amharic">
-                            <?= e((string)($member['full_name_am'] ?? '')) ?>
-                            (<?= e((string)($member['student_name'] ?? '')) ?>)</dd></div>
+                        <div class="v2-fact"><dt>Member</dt><dd class="amharic"><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0"><?= tgAvatarHtml(trim((string)($member['full_name_am'] ?? $member['student_name'] ?? '')), null, 30) ?><span style="min-width:0"><?= e((string)($member['full_name_am'] ?? '')) ?>
+                            (<?= e((string)($member['student_name'] ?? '')) ?>)</span></span></dd></div>
                         <div class="v2-fact"><dt>Code</dt><dd class="v2-code">
                             <?= e((string)($member['member_code'] ?? '—')) ?>
                             · <?= e((string)($member['registration_type'] ?? '')) ?></dd></div>

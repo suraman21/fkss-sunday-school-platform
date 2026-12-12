@@ -167,7 +167,7 @@ if (isset($conn)) {
             "SELECT c.id, c.member_id, c.field, c.created_at, c.byte_size,
                     u.full_name AS operator_name,
                     m.student_name, m.father_name, m.grandfather_name,
-                    m.member_code
+                    m.member_code, m.student_photo_path
              FROM member_photo_candidates c
              LEFT JOIN users u ON u.id = c.operator_admin_id
              LEFT JOIN members m ON m.id = c.member_id
@@ -535,7 +535,7 @@ $DEPT_SUB_AM  = 'የአባላት ፎቶ ማስተዳደሪያ · ከስልክ �
                         <?php foreach ($pendingCandidates as $c): ?>
                             <tr>
                                 <td>
-                                    <div class="font-semibold text-slate-800 text-xs"><?= htmlspecialchars(trim(($c['student_name'] ?? '') . ' ' . ($c['father_name'] ?? ''))) ?></div>
+                                    <span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0;max-width:100%"><?= tgAvatarHtml(trim(($c['student_name'] ?? '') . ' ' . ($c['father_name'] ?? '')), tgPhotoUrl($c['student_photo_path'] ?? ''), 32) ?><span style="min-width:0"><div class="font-semibold text-slate-800 text-xs"><?= htmlspecialchars(trim(($c['student_name'] ?? '') . ' ' . ($c['father_name'] ?? ''))) ?></div></span></span>
                                     <div class="text-[11px] text-slate-500"><?= htmlspecialchars($c['member_code'] ?? '—') ?></div>
                                 </td>
                                 <td><span class="badge badge-amber"><?= htmlspecialchars($c['field'] === 'guardian_photo' ? 'Guardian' : 'Student') ?></span></td>
@@ -676,7 +676,7 @@ $DEPT_SUB_AM  = 'የአባላት ፎቶ ማስተዳደሪያ · ከስልክ �
                     ?>
                         <tr>
                             <td class="text-slate-400 text-xs"><?= $i+1 ?></td>
-                            <td><div class="font-semibold text-xs"><?= htmlspecialchars(trim(($m['student_name']??'').' '.($m['father_name']??'').' '.($m['grandfather_name']??''))) ?></div></td>
+                            <td><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0;max-width:100%"><?= tgAvatarHtml(trim(($m['student_name']??'').' '.($m['father_name']??'').' '.($m['grandfather_name']??'')), null, 30) ?><span style="min-width:0"><div class="font-semibold text-xs"><?= htmlspecialchars(trim(($m['student_name']??'').' '.($m['father_name']??'').' '.($m['grandfather_name']??''))) ?></div></span></span></td>
                             <td class="text-xs text-slate-600"><?= htmlspecialchars($m['member_code'] ?? '—') ?></td>
                             <td><span class="badge badge-slate"><?= htmlspecialchars($ageLabel) ?></span></td>
                             <td class="text-xs text-slate-600"><?= htmlspecialchars(ucfirst($m['gender'] ?? '—')) ?></td>

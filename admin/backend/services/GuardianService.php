@@ -651,7 +651,7 @@ class GuardianService
     public static function siblingsOf(\mysqli $conn, int $memberId): array
     {
         $out = [];
-        $stmt = $conn->prepare('SELECT DISTINCT m.id, m.member_code, m.student_name, m.full_name_am, m.current_section FROM member_guardians mg JOIN member_guardians sg ON sg.guardian_id = mg.guardian_id AND sg.member_id != mg.member_id JOIN members m ON m.id = sg.member_id WHERE mg.member_id = ? AND m.status != \'archived\' ORDER BY m.student_name');
+        $stmt = $conn->prepare('SELECT DISTINCT m.id, m.member_code, m.student_name, m.full_name_am, m.current_section, m.student_photo_path FROM member_guardians mg JOIN member_guardians sg ON sg.guardian_id = mg.guardian_id AND sg.member_id != mg.member_id JOIN members m ON m.id = sg.member_id WHERE mg.member_id = ? AND m.status != \'archived\' ORDER BY m.student_name');
         if ($stmt) {
             $stmt->bind_param('i', $memberId);
             $stmt->execute();

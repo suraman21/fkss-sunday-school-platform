@@ -518,10 +518,12 @@
             return '<tr class="' + (checked ? 'is-selected' : '') + '" data-id="' + m.id + '">'
                 + '<td class="fkss-cb"><input type="checkbox" tabindex="-1" ' + (checked ? 'checked' : '')
                 +   ' aria-label="Select ' + esc(m.name || m.full_name) + '"></td>'
-                + '<td><div>' + esc(m.name || m.full_name) + '</div>'
+                + '<td><div style="display:flex;align-items:center;gap:.6rem;min-width:0">'
+                +   (window.TgAvatar ? TgAvatar.html(m.name || m.full_name, m.photo_url, 32) : '')
+                +   '<div style="min-width:0"><div>' + esc(m.name || m.full_name) + '</div>'
                 +   '<div class="fkss-sub">' + esc(meta.join(' \u00b7 '))
                 +     '<button type="button" class="fkss-link" data-hist="' + m.id + '">history</button>'
-                +   '</div></td>'
+                +   '</div></div></div></td>'
                 + '<td>' + (isUn ? '<span class="fkss-un">Unassigned</span>' : esc(m.section)) + '</td>'
                 + '<td class="fkss-phone">' + esc(m.phone || '') + '</td>'
                 + '</tr>';

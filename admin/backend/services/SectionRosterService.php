@@ -7,6 +7,7 @@ require_once __DIR__ . '/MemberCategory.php';
 require_once __DIR__ . '/DepartmentStatusService.php';
 require_once __DIR__ . '/MezmurSectionService.php';
 require_once __DIR__ . '/MemberSearchService.php';
+require_once __DIR__ . '/MemberPhotoMediaService.php';
 
 /**
  * ════════════════════════════════════════════════════════════
@@ -89,6 +90,24 @@ final class SectionRosterService
     private const SEARCH_ID_CAP = 500;
 
     // ── permissions ──────────────────────────────────────────────
+
+    /** Stored student photo path → public/local render URL ('' = none). */
+    private static function photoUrlFor(?string $path): string
+    {
+        $path = trim((string)$path);
+        if ($path === '' || strpos($path, 'private://') === 0) {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $path)) {
+            return $path;
+        }
+        $r2 = \App\Services\MemberPhotoMediaService::publicUrl($path);
+        if ($r2 !== '') {
+            return $r2;
+        }
+        $p = ltrim($path, '/');
+        return strpos($p, 'uploads/') === 0 ? '/admin/' . $p : '/' . $p;
+    }
 
     public static function isDepartment(string $dept): bool
     {
@@ -285,6 +304,7 @@ final class SectionRosterService
         $stmt = $conn->prepare(
             "SELECT id, member_code, student_name, father_name, full_name_am,
                     current_section, age_group, age, gender, phone_number,
+                    student_photo_path,
                     date_of_birth, dob_ec_year, dob_ec_month, dob_ec_day,
                     $secExpr AS section
              FROM members
@@ -304,6 +324,7 @@ final class SectionRosterService
                     'id'          => (int)$r['id'],
                     'member_code' => (string)($r['member_code'] ?? ''),
                     'name'        => trim((string)($r['student_name'] ?? '') . ' ' . (string)($r['father_name'] ?? '')),
+                    'photo_url'   => self::photoUrlFor($r['student_photo_path'] ?? null),
                     'full_name'   => (string)($r['full_name_am'] ?? ''),
                     'section'     => (string)($r['section'] ?? MezmurSectionService::UNASSIGNED),
                     'age_group'   => (string)($r['age_group'] ?? ''),

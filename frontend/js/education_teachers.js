@@ -84,7 +84,7 @@ var Teachers = (function () {
                 var initial = (t.full_name || '?').charAt(0).toUpperCase();
                 var asg = (t.assigned_classes || 0) + ' class' + ((t.assigned_classes || 0) === 1 ? '' : 'es');
                 return '<button type="button" class="t-card" onclick="Teachers.edit(' + t.id + ')">'
-                    + '<div class="t-av">' + esc(initial) + '</div>'
+                    + (window.TgAvatar ? TgAvatar.html(t.full_name || '?', t.photo_url, 44) : '<div class="t-av">' + esc(initial) + '</div>')
                     + '<div style="flex:1;min-width:0">'
                     + '<div style="font-weight:700">' + esc(t.full_name) + '</div>'
                     + '<div class="t-meta">@' + esc(t.username || '') + (t.member_code ? ' · ' + esc(t.member_code) : '') + ' · ' + asg + '</div>'

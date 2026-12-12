@@ -244,6 +244,7 @@ $todayFormatted = ethio_date_format($today, 'F j, Y');
     <div id="toastC"></div>
 
 <?php $rpLabels = array_map(static function($sec){return $sec['am'].' ('.$sec['letter'].')';}, \App\Services\MemberCategory::sections()); ?>
+<script src="/admin/js/tg_avatar.js?v=<?= filemtime(ROOT_PATH . '/admin/js/tg_avatar.js') ?>"></script>
 <script>const RP_SECTIONS=<?= json_encode($rpLabels, JSON_UNESCAPED_UNICODE) ?>;</script>
 <script>
 let AD=null,FM=[],CI={};
@@ -346,7 +347,7 @@ function applyF(){
         document.getElementById('expCount').textContent=d.count+' members found';
         const agL=RP_SECTIONS,stC={active:'ch-g',warning:'ch-a',inactive:'ch-r',archived:'ch-b'};
         document.getElementById('expBody').innerHTML=FM.slice(0,500).map((m,i)=>
-            '<tr><td>'+(i+1)+'</td><td class="font-medium">'+esc(sv(m.student_name)+' '+sv(m.father_name)+' '+sv(m.grandfather_name))+'</td>'+
+            '<tr><td>'+(i+1)+'</td><td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(sv(m.student_name)+' '+sv(m.father_name),m.photo_url,28):'')+'<span style="min-width:0">'+esc(sv(m.student_name)+' '+sv(m.father_name)+' '+sv(m.grandfather_name))+'</span></span></td>'+
             '<td><code class="text-[10px] bg-slate-100 px-1.5 py-0.5 rounded">'+esc(sv(m.member_code)||'—')+'</code></td>'+
             '<td>'+(m.gender==='male'?'<span class="ch ch-b">M</span>':'<span class="ch ch-p">F</span>')+'</td>'+
             '<td class="text-[10px]">'+(agL[m.age_group]||sv(m.age_group)||'—')+'</td>'+

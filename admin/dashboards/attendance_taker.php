@@ -382,6 +382,7 @@ $csrfToken = generateCsrfToken();
     
     <div id="toastContainer"></div>
     
+    <script src="/admin/js/tg_avatar.js?v=20261022dc4"></script>
     <script src="/admin/js/danger_confirm.js?v=20261022dc4"></script>
     <script src="/admin/js/attendance-sheet.js?v=20261022dc4"></script>
     <script>
@@ -491,7 +492,7 @@ $csrfToken = generateCsrfToken();
                 return `
                 <tr data-member-id="${s.member_id || s.id}">
                     <td>${i + 1}</td>
-                    <td class="font-medium">${escapeHtml((s.student_name || '') + ' ' + (s.father_name || ''))}${s.warning && s.warning.kind ? ' <span class="badge badge-warning" title="Open attendance warning (read-only)">' + escapeHtml(s.warning.kind === 'low_month' ? 'Low month' : (s.warning.stage || 'warning')) + '</span>' : ''}</td>
+                    <td class="font-medium"><span style="display:inline-flex;align-items:center;gap:.55rem;min-width:0">${window.TgAvatar ? TgAvatar.html((s.student_name || '') + ' ' + (s.father_name || ''), s.photo_url || '', 32) : ''}<span style="min-width:0">${escapeHtml((s.student_name || '') + ' ' + (s.father_name || ''))}${s.warning && s.warning.kind ? ' <span class="badge badge-warning" title="Open attendance warning (read-only)">' + escapeHtml(s.warning.kind === 'low_month' ? 'Low month' : (s.warning.stage || 'warning')) + '</span>' : ''}</span></span></td>
                     <td><code class="text-xs bg-slate-100 px-2 py-1 rounded">${escapeHtml(s.member_code || '—')}</code></td>
                     <td>
                         <div class="flex justify-center gap-2">

@@ -80,7 +80,7 @@
       if (w.status === 'open' && !w.below_threshold) flags += ' ' + pill('flag', 'no longer meets threshold');
       if (w.auto_deactivated) flags += ' ' + pill('critical', 'auto-deactivated');
       return '<tr data-id="' + esc(w.id) + '">' +
-        '<td><a href="' + esc(cfg.memberUrl + w.member_id) + '" target="_blank" rel="noopener">' + esc(w.member_name || ('#' + w.member_id)) + '</a>' +
+        '<td><span style="display:inline-flex;align-items:center;gap:.5rem;min-width:0">'+(window.TgAvatar?TgAvatar.html(w.member_name||('#'+w.member_id),null,26):'')+'<a href="' + esc(cfg.memberUrl + w.member_id) + '" target="_blank" rel="noopener">' + esc(w.member_name || ('#' + w.member_id)) + '</a></span>' +
         (w.member_code ? '<div class="rc-muted">' + esc(w.member_code) + (w.section ? ' · ' + esc(w.section) : '') + '</div>' : '') + '</td>' +
         '<td>' + deptPill(w) + '</td>' +
         '<td>' + esc(w.reason) + '<div class="rc-muted amh">' + esc(w.reason_am) + '</div>' + flags + '</td>' +

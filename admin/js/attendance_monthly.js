@@ -165,7 +165,7 @@
       var bar = r.rate == null ? '' : '<span class="am-bar"><i style="width:' + Math.max(0, Math.min(100, r.rate)) + '%"></i></span>';
       html += '<tr class="' + (r.below_threshold ? 'below' : '') + '" data-id="' + r.member_id + '">' +
         '<td>' + (state.offset + i + 1) + '</td>' +
-        '<td><a href="#" class="am-member" data-id="' + r.member_id + '"><strong>' + esc(r.name) + '</strong></a><div class="am-note">' + esc(r.member_code) + (r.gender ? ' · ' + esc(r.gender) : '') + '</div></td>' +
+        '<td><div style="display:flex;align-items:center;gap:.6rem;min-width:0">' + (window.TgAvatar ? TgAvatar.html(r.name, r.photo_url, 32) : '') + '<div style="min-width:0"><a href="#" class="am-member" data-id="' + r.member_id + '"><strong>' + esc(r.name) + '</strong></a><div class="am-note">' + esc(r.member_code) + (r.gender ? ' · ' + esc(r.gender) : '') + '</div></div></div></td>' +
         '<td class="opt">' + esc(r.group) + '</td>' +
         '<td class="num">' + r.sessions + '</td><td class="num opt">' + r.present + '</td><td class="num opt">' + r.late + '</td><td class="num opt">' + r.excused + '</td><td class="num">' + r.absent + '</td>' +
         '<td class="num">' + esc(fmtRate(r.rate)) + bar + '</td>' +
