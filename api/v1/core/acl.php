@@ -423,6 +423,14 @@ function apiPhotoUrl(?string $path): ?string
     if ($r2 !== '') {
         return $r2;
     }
+    // Local disk: member photos are physically stored under admin/uploads
+    // while the DB keeps the path without the admin/ prefix — the same
+    // mapping the web fixPath() helper applies. The site-root /uploads/
+    // tree holds only gallery/teachers placeholders, so without this the
+    // API hands the mobile app a URL that 404s for every member photo.
+    if (preg_match('#^uploads/#', $path)) {
+        $path = 'admin/' . $path;
+    }
     if (defined('SITE_URL')) {
         return SITE_URL . '/' . ltrim($path, '/');
     }

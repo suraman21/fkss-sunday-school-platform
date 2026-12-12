@@ -125,6 +125,13 @@ class MemberPhotoR2Tests(unittest.TestCase):
         self.assertIn("function apiPhotoUrl", self.acl)
         # Fallback to the legacy SITE_URL-relative rendering.
         self.assertIn("SITE_URL . '/' . ltrim($path, '/')", self.acl)
+        # Local-disk mode maps the DB path (uploads/…) onto the admin
+        # tree — the same mapping the web fixPath() applies. Without it
+        # every photo_url points at the site-root /uploads/ tree (only
+        # gallery/teachers placeholders live there) and the mobile app
+        # 404s on every member photo in local mode.
+        self.assertIn("preg_match('#^uploads/#'", self.acl)
+        self.assertIn("'admin/' . $path", self.acl)
 
     def test_private_controller_signs_r2_gets_and_keeps_local_streaming(self):
         self.assertIn("signedGetUrl($storedValue, 300)", self.member_file)
@@ -399,6 +406,11 @@ class TelegramLadderTests(unittest.TestCase):
         self.assertIn("cacheWidth", self.avatar)
         self.assertIn("maxEntries", self.avatar)
         self.assertIn("never an empty box", self.avatar)
+        # Ladder → original → letter-initial, mirroring the web
+        # photoFallbackAttrs chain: photos uploaded before the rendition
+        # ladder existed must still show in the member list.
+        self.assertIn("fallbackUrl", self.avatar)
+        self.assertIn("ladder → original", self.avatar)
         # Zero new dependencies (lockfile CI pin depends on this).
         pubspec = (ROOT / "Mobile/wbws_flutter_app/pubspec.yaml").read_text(
             encoding="utf-8"
