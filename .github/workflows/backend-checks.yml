@@ -822,9 +822,15 @@ jobs:
       - name: Verify actual release-set identity and PHP architecture publication guards
         run: |
           set -euo pipefail
+          # The release set must carry the identity THIS tree declares:
+          # production main pins com.arkeonethiopia.fkss; the dev beta line
+          # pins com.arkeonethiopia.fkss.beta (installs beside production).
+          EXPECTED_PACKAGE="$(sed -n 's/^[[:space:]]*applicationId = "\(.*\)"/\1/p' android/app/build.gradle)"
+          test -n "$EXPECTED_PACKAGE"
           VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)"
           python ../../tests/e2e/android_release_artifacts.py "dist/$VERSION" \
-            --report build/android-release-set.json --summary "$GITHUB_STEP_SUMMARY"
+            --report build/android-release-set.json --summary "$GITHUB_STEP_SUMMARY" \
+            --expected-package "$EXPECTED_PACKAGE"
           git diff --exit-code -- pubspec.yaml pubspec.lock android
 
       # Owner-approved storage policy: actual verification is mandatory above.
