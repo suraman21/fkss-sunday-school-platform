@@ -157,7 +157,10 @@ async function upload(file) {
         result.className='result err'; result.textContent='Session expired — reloading to login…';
         setTimeout(()=>location.reload(), 800);
       } else {
-        result.className='result err'; result.textContent='Import failed: '+(j.message||'unknown error');
+        const detail = (typeof j.message === 'string' && j.message.trim())
+          ? j.message.trim()
+          : 'The server rejected the ZIP without an error message (HTTP '+xhr.status+').';
+        result.className='result err'; result.textContent='Import failed: '+detail;
       }
     } catch(e) {
       result.className='result err'; result.textContent='Upload failed (HTTP '+xhr.status+'): '+(xhr.responseText||'').slice(0,300);

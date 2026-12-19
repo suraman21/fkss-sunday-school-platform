@@ -51,6 +51,23 @@ class PhotoPipelineAuditTests(unittest.TestCase):
         self.assertIn("'X-CSRF-Token'", review)
         self.assertIn("X-CSRF-Token', CSRF_TOKEN", importer)
 
+    def test_zip_upload_limits_fail_with_actionable_errors_before_csrf(self):
+        api = read("admin/api_photo_zip_import.php")
+        page = read("admin/photo_import.php")
+        # PHP clears both superglobals when CONTENT_LENGTH exceeds post_max_size;
+        # check and explain that case before CSRF, whose form token was discarded.
+        detect = api.index("$requestBytes = (int)($_SERVER['CONTENT_LENGTH']")
+        csrf = api.index("if (!validateCsrf(")
+        self.assertLess(detect, csrf)
+        for needle in (
+            "empty($_POST)", "empty($_FILES)", "post_max_size",
+            "photoImportIniBytes($postMax)", "], 413);",
+            "UPLOAD_ERR_INI_SIZE", "UPLOAD_ERR_PARTIAL", "upload_max_filesize",
+        ):
+            self.assertIn(needle, api)
+        self.assertIn("without an error message (HTTP '+xhr.status+')", page)
+        self.assertNotIn("j.message||'unknown error'", page)
+
     def test_logs_and_env_are_never_web_readable(self):
         htaccess = read(".htaccess")
         self.assertIn('.log$', htaccess)
