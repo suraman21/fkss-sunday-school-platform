@@ -40,6 +40,25 @@ if ($operatorId <= 0) {
 $action = $_GET['action'] ?? 'upload';
 
 if ($action === 'upload') {
+    // PHP discards both $_POST and $_FILES when a multipart request exceeds
+    // post_max_size. Detect that before CSRF, because the token was discarded
+    // along with the ZIP and otherwise looks like an expired/invalid token.
+    $requestBytes = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+    $postMax = (string)ini_get('post_max_size');
+    $postMaxBytes = photoImportIniBytes($postMax);
+    if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+        && $requestBytes > 0
+        && empty($_POST)
+        && empty($_FILES)
+        && $postMaxBytes > 0
+        && $requestBytes > $postMaxBytes) {
+        jsonOut([
+            'status' => 'error',
+            'message' => "ZIP request exceeds PHP post_max_size ({$postMax}); PHP discarded the upload before the importer received it. Ask the server administrator to raise post_max_size and upload_max_filesize (application cap: 200 MB).",
+        ], 413);
+        exit;
+    }
+
     // State-changing import: require the session CSRF token.
     if (!validateCsrf((string)($_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''))) {
         jsonOut(['status'=>'error','message'=>'Security token expired. Please refresh and try again.'], 403);
@@ -78,7 +97,11 @@ function handleUpload(int $operatorId): void {
     }
     $f = $_FILES['zip'];
     if ((int)($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-        jsonOut(['status'=>'error','message'=>'Upload error: '.($f['error']??'unknown')], 400); return;
+        jsonOut([
+            'status' => 'error',
+            'message' => photoImportUploadErrorMessage((int)($f['error'] ?? UPLOAD_ERR_NO_FILE)),
+        ], 400);
+        return;
     }
     $tmp = (string)($f['tmp_name'] ?? '');
     $size = @filesize($tmp);
@@ -342,6 +365,31 @@ function handleRecent(int $operatorId): void {
     } catch (Throwable $e) {
         jsonOut(['status'=>'error','message'=>$e->getMessage()], 500);
     }
+}
+
+/** Parse PHP's K/M/G shorthand limits into bytes; zero means unlimited/unknown. */
+function photoImportIniBytes(string $value): int {
+    if (!preg_match('/^\s*(\d+)\s*([KMG]?)\s*$/i', $value, $m)) return 0;
+    $bytes = (int)$m[1];
+    $power = match (strtoupper($m[2])) { 'K' => 1, 'M' => 2, 'G' => 3, default => 0 };
+    for ($i = 0; $i < $power; $i++) {
+        if ($bytes > intdiv(PHP_INT_MAX, 1024)) return PHP_INT_MAX;
+        $bytes *= 1024;
+    }
+    return $bytes;
+}
+
+function photoImportUploadErrorMessage(int $code): string {
+    return match ($code) {
+        UPLOAD_ERR_INI_SIZE => 'ZIP exceeds PHP upload_max_filesize (' . (string)ini_get('upload_max_filesize') . '). Ask the server administrator to raise upload_max_filesize (application cap: 200 MB).',
+        UPLOAD_ERR_FORM_SIZE => 'ZIP exceeds the form upload size limit.',
+        UPLOAD_ERR_PARTIAL => 'ZIP upload was interrupted before it completed. Please retry.',
+        UPLOAD_ERR_NO_FILE => 'No ZIP file was uploaded. Please choose a file and try again.',
+        UPLOAD_ERR_NO_TMP_DIR => 'Server upload temporary directory is unavailable. Contact the server administrator.',
+        UPLOAD_ERR_CANT_WRITE => 'Server could not save the uploaded ZIP. Check server disk space and permissions.',
+        UPLOAD_ERR_EXTENSION => 'A server extension stopped the ZIP upload. Contact the server administrator.',
+        default => 'ZIP upload failed with PHP upload error code ' . $code . '.',
+    };
 }
 
 function resolveMemberIdByCode(mysqli $conn, string $code): ?int {
