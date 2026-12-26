@@ -86,9 +86,9 @@ The full, verified procedure and its caveats are in [docs/DEVELOPMENT_AND_TESTIN
 1. You need:
    - PHP 8.5 (production parity) or 8.4 (CI test parity) with mysqli, pdo_mysql, mbstring, curl, xml, gd, zip and bcmath. These are the extensions CI and `provision_env.sh` install.
    - MariaDB, Python 3.11 or later, and Flutter for mobile work.
-2. Create a secrets file named `.fkss_env.php` **outside the web root**, using `env.example.php` as the template. `config.php` refuses to start if the file is missing. Never commit it.
+2. For local development, create `.fkss_dev_env.php` **outside the web root**, using `env.example.php` with disposable credentials, and set `FKSS_ENV=development` for the PHP process/site. Production uses `.fkss_env.php` (legacy `.wbws_env.php`) and defaults to production when `FKSS_ENV` is unset. Dev mode never falls back to production secrets. Never commit either file.
 3. Build a disposable test database with `tests/e2e/provision_env.sh`. It is destructive and test-only, and expects Debian/Ubuntu with passwordless `sudo`. **Never run it against production.**
-4. Serve the repository root with PHP's built-in server, as the e2e harnesses do (`php -S 0.0.0.0:8080 -t .`).
+4. Serve the repository root in development mode with PHP's built-in server: `FKSS_ENV=development php -S 0.0.0.0:8080 -t .`. For Apache/PHP-FPM, set `FKSS_ENV=development` only on the dev site/process; leave production unset or set it to `production`.
 
 ## Testing and CI
 

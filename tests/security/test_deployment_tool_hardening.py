@@ -1,6 +1,10 @@
 """Regression checks for deployment-only schema, diagnostic, and test-data tools."""
 from pathlib import Path
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 
@@ -14,6 +18,10 @@ class DeploymentToolHardeningTests(unittest.TestCase):
         cls.apache = (ROOT / ".htaccess").read_text(encoding="utf-8")
         cls.school = (ROOT / "school_config.php").read_text(encoding="utf-8")
         cls.environment = (ROOT / "env.example.php").read_text(encoding="utf-8")
+        cls.config = (ROOT / "config.php").read_text(encoding="utf-8")
+        cls.health = (ROOT / "admin/tools/health_check.php").read_text(encoding="utf-8")
+        cls.gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        cls.leak_detector = (ROOT / "admin/leak_detector.php").read_text(encoding="utf-8")
         cls.seed_api = (ROOT / "admin/api_test_seed.php").read_text(encoding="utf-8")
         cls.super_dashboard = (
             ROOT / "admin/dashboards/super-admin.php"
@@ -21,6 +29,78 @@ class DeploymentToolHardeningTests(unittest.TestCase):
         cls.seed_service = (
             ROOT / "admin/backend/services/TestMemberSeed.php"
         ).read_text(encoding="utf-8")
+
+    def test_development_and_production_secrets_are_explicitly_isolated(self):
+        self.assertIn("$_envFileNames = ['.fkss_dev_env.php']", self.config)
+        self.assertIn("$_envFileNames = ['.fkss_env.php', '.wbws_env.php']", self.config)
+        self.assertIn("$_fkssRuntimeEnv = 'production'", self.config)
+        self.assertIn("'dev', 'development' => ['.fkss_dev_env.php']", self.health)
+        self.assertIn("'prod', 'production' => ['.fkss_env.php', '.wbws_env.php']", self.health)
+        self.assertIn("default => []", self.health)
+        self.assertIn("*_env.php", self.gitignore)
+        self.assertIn(r"^\.(fkss_env|fkss_dev_env|wbws_env)\.php$", self.apache)
+        for env_file in (".fkss_env.php", ".fkss_dev_env.php", ".wbws_env.php"):
+            self.assertIn(env_file, self.leak_detector)
+        self.assertIn("FKSS_ENV=development", self.environment)
+
+    @unittest.skipUnless(shutil.which("php"), "php-cli is required")
+    def test_runtime_env_selection_never_crosses_between_dev_and_production(self):
+        # Execute the actual loader fragment in a disposable directory that
+        # contains both names. No app bootstrap, database, or real credentials.
+        start = self.config.index("$_fkssRuntimeEnv = '';\n")
+        end = self.config.index("// Telegram bot credentials", start)
+        loader = self.config[start:end]
+        with tempfile.TemporaryDirectory(prefix="fkss-env-selection-") as tmp:
+            root = Path(tmp)
+            site = root / "site"
+            site.mkdir()
+            (root / ".fkss_env.php").write_text(
+                "<?php define('TEST_ENV_MARKER', 'production');", encoding="utf-8"
+            )
+            (root / ".fkss_dev_env.php").write_text(
+                "<?php define('TEST_ENV_MARKER', 'development');", encoding="utf-8"
+            )
+            harness = site / "env_selection.php"
+            harness.write_text(
+                "<?php\n" + loader +
+                "echo FKSS_RUNTIME_ENV . ':' . ($_envLoaded ? TEST_ENV_MARKER : 'no-env') . ':' . FKSS_ENV_FILE_NAME;\n",
+                encoding="utf-8",
+            )
+            for configured, expected in (
+                ("development", "development:development:.fkss_dev_env.php"),
+                ("production", "production:production:.fkss_env.php"),
+                (None, "production:production:.fkss_env.php"),
+            ):
+                env = dict(os.environ)
+                if configured is None:
+                    env.pop("FKSS_ENV", None)
+                else:
+                    env["FKSS_ENV"] = configured
+                proc = subprocess.run(
+                    [shutil.which("php"), str(harness)],
+                    capture_output=True, text=True, env=env, timeout=30,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertEqual(expected, proc.stdout)
+
+            # A development deployment must not silently consume the production
+            # file when its own isolated secrets file is missing.
+            (root / ".fkss_dev_env.php").unlink()
+            env = dict(os.environ, FKSS_ENV="development")
+            proc = subprocess.run(
+                [shutil.which("php"), str(harness)],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertEqual("development:no-env:.fkss_dev_env.php", proc.stdout)
+
+            env = dict(os.environ, FKSS_ENV="staging")
+            proc = subprocess.run(
+                [shutil.which("php"), str(harness)],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertIn("Setup error: FKSS_ENV must be development or production.", proc.stdout)
+            self.assertNotIn("LOADED", proc.stdout)
 
     def test_legacy_php_migrations_are_directly_cli_only(self):
         paths = sorted((ROOT / "sql/legacy/php-migrations/admin").glob("*.php"))

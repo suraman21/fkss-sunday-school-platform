@@ -36,7 +36,7 @@ Options -Indexes -MultiViews
 
 # Logs and env files are never web content: error.log carries paths and
 # exception messages from reportInternalError().
-<FilesMatch "(^\.env|\.log$)">
+<FilesMatch "(^\.env|^\.(fkss_env|fkss_dev_env|wbws_env)\.php$|\.log$)">
     Order allow,deny
     Deny from all
 </FilesMatch>

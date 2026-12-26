@@ -106,7 +106,7 @@ It serves **four distinct client populations through four different contracts**:
 | Tests | 224 Python files in `tests/security/`, 26 in `tests/e2e/`, 9 `tests/smoke/`, PHP harnesses, 94 Flutter tests | directory listing |
 | CI | 4 workflows: `backend-checks` (php-lint 8.4, php-lint-85, security-tests with MariaDB, flutter-tests, acm-contracts, migration-hygiene, android-build), `production-integrity`, `branch-guard`, `apk-upload-e2e` | `.github/workflows/` |
 | Timezone / locale | `Africa/Addis_Ababa`; **Ethiopian calendar is a first-class concern** (`ethiopian_date.php`, `calendar_system.php`, `dob_ec_*` columns, ADR-0008) | `config.php` L213 |
-| Secrets | `.fkss_env.php` / `.wbws_env.php` **outside** the web root; fail-closed 500 if absent | `config.php` L40–95 |
+| Secrets | `FKSS_ENV=development` loads only `.fkss_dev_env.php`; production (default) loads `.fkss_env.php` / legacy `.wbws_env.php`; fail-closed if selected file absent | `config.php` L40–117 |
 
 ---
 
@@ -218,7 +218,7 @@ https://<host>/api/v1/<resource>/<id>/<action>
 Each module: responsibility → key files/symbols → verified behaviour → gaps.
 
 ### E.1 Configuration & secrets (`config.php`, `school_config.php`, `env.example.php`, `.htaccess` ×5)
-- Env search order: `dirname(__DIR__)/`, two levels up, then `__DIR__` for `.fkss_env.php` then `.wbws_env.php` (L40). Missing → HTTP 500 HTML setup message and `error_log('CRITICAL: secrets env file not found…')` — **fail-closed** (VERIFIED L67–95).
+- Env selection: `FKSS_ENV=development` selects only `.fkss_dev_env.php`; `production` (default) selects `.fkss_env.php` then `.wbws_env.php`. Selected filename search order is `dirname(__DIR__)/`, two levels up, then `__DIR__` (L40–89). Missing selected file → HTTP 500 setup message and error log — **fail-closed** (L97–117). Unknown environment mode also fails closed (L62–66).
 - `JWT_SECRET` fallback: if the env file loaded but the constant is absent, a **random per-request** secret is generated (L134–137) → all tokens invalidate on next request. Deliberate degradation, logged as CRITICAL.
 - Required constants: `DB_HOST/NAME/USER/PASS`, `JWT_SECRET`, `BACKUP_KEY`, `HEALTH_KEY`, `MONITOR_SECRET_KEY`, `TELEMETRY_HASH_SECRET`, `MEZMUR_MEDIA_*` (`env.example.php`). Optional `.telegram_env.php` for `TELEGRAM_BOT_TOKEN` / `TELEGRAM_WEBHOOK_SECRET`.
 - Branding: `ACTIVE_THEME='fkss'` (fallback `wbss` when the theme CSS is missing), school names in Amharic/English, parish identity, `SITE_DOMAIN`, `SITE_URL`, `ADMIN_URL`, 13 `FEATURE_*` constants — **all `true` except `FEATURE_ATTENDANCE_V2` and `FEATURE_TELEGRAM_REGISTRATION` which default `false`** (`school_config.php` L202–219).

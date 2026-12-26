@@ -3,16 +3,21 @@
  * ============================================================
  * SECRETS TEMPLATE  —  env.example.php
  * ============================================================
- * This is a TEMPLATE. Do the following once, on the live server:
+ * This is a TEMPLATE. Copy it for the intended deployment environment:
  *
  *   1. Copy this file to your account home folder, ONE LEVEL ABOVE
- *      public_html, and rename it to:   .fkss_env.php
- *      (Example full path:  /home/arkeonet/.fkss_env.php)
+ *      public_html, and rename it to:   .fkss_env.php (production)
+ *      or .fkss_dev_env.php (development).
+ *      Set FKSS_ENV=production or FKSS_ENV=development in that site's
+ *      PHP/server environment. Unset FKSS_ENV defaults to production.
+ *      Development mode never falls back to production credentials.
+ *      (Example production path: /home/arkeonet/.fkss_env.php)
  *
  *   2. Fill in the real values below.
  *
  *   3. Set its permission to 0600 (owner read/write only):
  *          chmod 600 /home/arkeonet/.fkss_env.php
+ *      Use the matching path/name for .fkss_dev_env.php in development.
  *
  *   4. Reload the website. The "Setup required" message disappears.
  *
@@ -20,9 +25,9 @@
  * downloaded through a browser, so the database password stays secret
  * even if a web-server misconfiguration exposes the site folder.
  *
- * NEVER commit the real .fkss_env.php to git. (It is already listed in
- * .gitignore.) This example file is safe because it contains no real
- * secrets.
+ * NEVER commit either real environment file to git. Both names match
+ * .gitignore and the production integrity gate. This example file is safe
+ * because it contains no real secrets.
  * ============================================================
  */
 
@@ -135,7 +140,7 @@ define('TELEMETRY_HASH_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING_5'); // HMAC 
 //                    (NOT the r2.dev dev URL — that one is test-only).
 //                    This is the ONE value to change when you move to a
 //                    new server/domain — nothing is stored in the DB.
-// The real values below live ONLY in .fkss_env.php, never in git.
+// Real values below live only in .fkss_env.php or .fkss_dev_env.php, never in git.
 // define('MEZMUR_MEDIA_ACCOUNT_ID',          'REPLACE_WITH_YOUR_R2_ACCOUNT_ID');
 // define('MEZMUR_MEDIA_ACCESS_KEY_ID',       'REPLACE_WITH_YOUR_R2_ACCESS_KEY');
 // define('MEZMUR_MEDIA_SECRET_ACCESS_KEY',   'REPLACE_WITH_YOUR_R2_SECRET_KEY');

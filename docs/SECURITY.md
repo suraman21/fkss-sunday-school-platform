@@ -15,7 +15,7 @@ This repository is **public**. **Private-handling policy:** keep open security/p
 
 | Area | Control | Location |
 |---|---|---|
-| Secrets | Loader searches one directory above the project, two above, then the project directory, trying `.fkss_env.php` before `.wbws_env.php` at each location. If no candidate exists, the HTTP setup path stops with status 500. Outside-web-root placement is a deployment requirement, not enforced by this search | `config.php`, `$_envBaseDirs` / `$_envFileNames` / `$_envLoaded` |
+| Secrets | `FKSS_ENV=development` selects only `.fkss_dev_env.php`; `production` (default) selects `.fkss_env.php` then legacy `.wbws_env.php`. Both search above and then inside the checkout; unknown modes fail closed. Apache denies direct requests to either secrets filename. The project-directory fallback exists but outside-web-root placement is a deployment requirement not enforced by this search. | `config.php`, `admin/tools/health_check.php`, `.htaccess` |
 | Session | Session ID regenerated at login. Cookie flags HttpOnly, Secure (over HTTPS) and SameSite=Lax. `AdminSessionGuard` revalidates sessions against the database: an absolute timeout, disabled accounts, changed credentials and impersonation integrity | `admin/backend/login.php`, `backend/core/browser.php`, `AdminSessionGuard` |
 | Passwords | `password_hash` / `password_verify` | `admin/backend/login.php`, `AccountCredentialService` |
 | Brute force | Shared, atomic login throttling | `SecurityRateLimiter` (migration `008`) |
@@ -34,7 +34,7 @@ This repository is **public**. **Private-handling policy:** keep open security/p
 
 ## 3. Configuration and secrets
 
-The secrets file is named `.fkss_env.php` (legacy name: `.wbws_env.php`) and defines constants. Deploy it outside the web root. The loader also accepts a project-directory fallback; checked-in source does not prove the location actually used by a host. **Key names only. Never commit or paste values.**
+Production secrets are in `.fkss_env.php` (legacy name: `.wbws_env.php`); development secrets use `.fkss_dev_env.php`. Set `FKSS_ENV=development` for development; if unset, runtime remains production. Development mode does not search production filenames, preventing accidental DB/secret crossover when both files coexist. Deploy both outside the web root; the loader has a project-directory fallback, but that fallback is not recommended. **Key names only. Never commit or paste values.**
 
 | Group | Keys (from `env.example.php`) |
 |---|---|

@@ -73,7 +73,9 @@ $skipPatterns = [
     'node_modules/',            // dependencies
     'vendor/',                  // composer
     '/cache/',                  // cache files
-    '.wbws_env.php',            // env file (has DB credentials)
+    '.fkss_env.php',            // production env file (has DB credentials)
+    '.fkss_dev_env.php',        // development env file (has DB credentials)
+    '.wbws_env.php',            // legacy env file (has DB credentials)
 ];
 
 // Internal code patterns that are OK (DB tables, CSS classes, function names)
