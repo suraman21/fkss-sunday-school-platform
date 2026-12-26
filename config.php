@@ -35,9 +35,39 @@ if (PHP_SAPI !== 'cli') {
 // LOAD SECRETS FROM ENV FILE (outside web root)
 // ============================================================
 // Secrets file lives ABOVE public_html so it's never web-accessible.
-// NOTE: school_config.php isn't loaded yet, so we list candidate env filenames here.
-// Checks each name in each location — works for any school deployment.
-$_envFileNames = ['.fkss_env.php', '.wbws_env.php'];
+// Select the file explicitly per deployment so dev and production can coexist
+// beside the same checkout without one environment silently loading the other's DB.
+$_fkssRuntimeEnv = '';
+foreach ([($_SERVER['FKSS_ENV'] ?? null), ($_ENV['FKSS_ENV'] ?? null), getenv('FKSS_ENV')] as $_envCandidate) {
+    if (is_string($_envCandidate) && trim($_envCandidate) !== '') {
+        $_fkssRuntimeEnv = $_envCandidate;
+        break;
+    }
+}
+if ($_fkssRuntimeEnv === '') {
+    $_fkssRuntimeEnv = 'production'; // preserve the historical production default
+}
+$_fkssRuntimeEnv = strtolower(trim($_fkssRuntimeEnv));
+switch ($_fkssRuntimeEnv) {
+    case 'dev':
+    case 'development':
+        $_fkssRuntimeEnv = 'development';
+        $_envFileNames = ['.fkss_dev_env.php']; // never fall back to production secrets
+        break;
+    case 'prod':
+    case 'production':
+        $_fkssRuntimeEnv = 'production';
+        $_envFileNames = ['.fkss_env.php', '.wbws_env.php']; // retain legacy production alias
+        break;
+    default:
+        error_log('CRITICAL: unsupported FKSS_ENV value. Use development or production. Refusing to start.');
+        http_response_code(500);
+        if (!headers_sent()) header('Content-Type: text/plain; charset=utf-8');
+        die('Setup error: FKSS_ENV must be development or production.');
+}
+define('FKSS_RUNTIME_ENV', $_fkssRuntimeEnv);
+define('FKSS_ENV_FILE_NAME', $_envFileNames[0]);
+
 $_envBaseDirs = [
     dirname(__DIR__),       // /home/user/ (production)
     dirname(__DIR__, 2),    // two levels up (some hosting layouts)
@@ -78,9 +108,10 @@ if (!$_envLoaded) {
         . '<h2 style="color:#b91c1c">Setup required: secrets file missing</h2>'
         . '<p>The system cannot start because its secret configuration file was not found. '
         . 'This file holds the database password and security keys and must live <strong>above</strong> the public web folder.</p>'
-        . '<p>Create a file named <code>.fkss_env.php</code> in your account home folder '
-        . '(one level above <code>public_html</code>) using the template <code>env.example.php</code> '
-        . 'included with this project, then reload this page.</p>'
+        . '<p>For <code>' . htmlspecialchars(FKSS_RUNTIME_ENV, ENT_QUOTES, 'UTF-8')
+        . '</code>, create <code>' . htmlspecialchars(FKSS_ENV_FILE_NAME, ENT_QUOTES, 'UTF-8')
+        . '</code> in your account home folder (one level above <code>public_html</code>) '
+        . 'using <code>env.example.php</code> as a template, then reload this page.</p>'
         . '</div>'
     );
 }

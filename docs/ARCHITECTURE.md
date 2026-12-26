@@ -25,7 +25,7 @@ The server is a PHP monolith with shared services and database access; the mobil
 
 | Element | Location | Notes |
 |---|---|---|
-| Bootstrap | `config.php` | Loads secrets from `.fkss_env.php` outside the web root and **fails closed** if it is missing. Opens the database (mysqli) and the session, defines the CSRF helpers and security headers. Verified |
+| Bootstrap | `config.php` | With `FKSS_ENV=development`, loads only `.fkss_dev_env.php`; production (the default) loads `.fkss_env.php` or legacy `.wbws_env.php`. Fails closed if the selected file is missing. Opens the database (mysqli) and session, defines CSRF helpers and security headers. |
 | Page access control | `admin/access_control.php` | Per-page role map plus an impersonation exception. See [ROLES_AND_PERMISSIONS.md](ROLES_AND_PERMISSIONS.md). Verified |
 | Department dashboards | `admin/dashboards/` (`hr-dept.php`, `info-dept.php`, `edu_dept.php`, `super-admin.php`, `school_admin.php`, …); the Mezmur dashboard is `frontend/pages/mezmur_dept.php` | Large single files: `hr-dept.php` is about 4,900 lines; `info-dept.php` and `edu_dept.php` are about 4,400–4,500 each. Verified |
 | JSON endpoints | `admin/api_*.php` (46 files) | Session-authenticated. State-changing requests require a CSRF token. Usually dispatch on an `action` parameter. Verified |

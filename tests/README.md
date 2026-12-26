@@ -18,5 +18,5 @@ The Flutter tests live with the app, in `Mobile/wbws_flutter_app/test/`.
 
 **Safety**
 - Many e2e, smoke and audit scripts **reset or change data**. Run them only against a disposable test database, never production. Some refuse to start unless `SSMS_AUDIT_TESTING=1` is set.
-- Never commit a real secrets file (`.fkss_env.php`); CI rejects it.
+- Never commit a real secrets file (`.fkss_env.php`, `.fkss_dev_env.php`, or legacy `.wbws_env.php`); CI rejects all `*_env.php` files.
 - New Python tests: `security/test_<topic>.py` ([CONTRIBUTING.md §9](../CONTRIBUTING.md#9-naming-and-where-files-go)).

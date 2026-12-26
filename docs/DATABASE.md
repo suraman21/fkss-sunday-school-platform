@@ -18,7 +18,7 @@ The [Finance/Materials column reference](database/LEDGER_COLUMNS.md), source-rev
 - **Access:**
   - Mostly mysqli prepared statements, through the connection opened in `config.php`, with PDO in a few files.
   - There is no ORM and no query builder.
-- **Credentials:** `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASS` are read from `.fkss_env.php` (see [SECURITY.md](SECURITY.md#3-configuration-and-secrets)).
+- **Credentials:** `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASS` are read from `.fkss_env.php` in production or `.fkss_dev_env.php` when `FKSS_ENV=development` (see [SECURITY.md](SECURITY.md#3-configuration-and-secrets)).
 
 ## 2. Sources of schema truth, and their limits
 

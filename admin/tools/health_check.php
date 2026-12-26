@@ -16,7 +16,20 @@ header('X-Frame-Options: DENY');
 header('Referrer-Policy: no-referrer');
 header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
 
-$envNames = ['.fkss_env.php', '.wbws_env.php'];
+$runtimeEnv = '';
+foreach ([($_SERVER['FKSS_ENV'] ?? null), ($_ENV['FKSS_ENV'] ?? null), getenv('FKSS_ENV')] as $envCandidate) {
+    if (is_string($envCandidate) && trim($envCandidate) !== '') {
+        $runtimeEnv = $envCandidate;
+        break;
+    }
+}
+if ($runtimeEnv === '') $runtimeEnv = 'production';
+$runtimeEnv = strtolower(trim($runtimeEnv));
+$envNames = match ($runtimeEnv) {
+    'dev', 'development' => ['.fkss_dev_env.php'],
+    'prod', 'production' => ['.fkss_env.php', '.wbws_env.php'],
+    default => [], // unknown environment: do not load either environment's secrets
+};
 $envDirs = [dirname(__DIR__, 2), dirname(__DIR__, 3), dirname(__DIR__, 4)];
 $envLoaded = false;
 foreach ($envDirs as $directory) {

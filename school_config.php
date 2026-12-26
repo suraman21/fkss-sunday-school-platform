@@ -145,7 +145,7 @@ if (!function_exists('get_cors_origins')) {
 define('HOSTING_USER', 'arkeonet');
 
 // Path to .env file (secrets outside public_html)
-define('ENV_FILE_NAME', '.fkss_env.php');
+define('ENV_FILE_NAME', defined('FKSS_ENV_FILE_NAME') ? FKSS_ENV_FILE_NAME : '.fkss_env.php');
 
 
 // ┌─────────────────────────────────────────────────────────────┐
